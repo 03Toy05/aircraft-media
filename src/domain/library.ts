@@ -311,14 +311,14 @@ export async function acceptContributions(
       continue;
     }
     const { bytes } = await readContentBytes(db, store, m.currentContentVersionId ?? r.sourceContentVersionId);
-    const up = await ingestUpload(db, store, lib, { filename: `${typeName}${first.tail ? ` ${first.tail}` : ""} ${kind}.jpg`, bytes, batchLabel: "Platform library" });
+    const up = await ingestUpload(db, store, lib, { automation: "library", filename: `${typeName}${first.tail ? ` ${first.tail}` : ""} ${kind}.jpg`, bytes, batchLabel: "Platform library" });
     const mediaId = up.result.mediaId;
     const [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, mediaId));
     if (cur.reviewState !== "approved") {
       const version = async () => (await db.select({ v: aircraftMedia.version }).from(aircraftMedia).where(eq(aircraftMedia.id, mediaId)))[0].v;
       await updateMediaMetadata(db, lib, randomUUID(), { mediaId, expectedVersion: await version(), classification: kind, rightsStatus: m.rightsStatus === "permitted" ? "permitted" : "unknown" });
       await setMediaAssociation(db, lib, randomUUID(), { mediaId, expectedVersion: await version(), status: "actual_aircraft", aircraftId: libraryAircraftId });
-      await approveMedia(db, lib, { mediaId, contentVersionId: up.result.contentVersionId, expectedVersion: await version() });
+      await approveMedia(db, lib, { method: "library", mediaId, contentVersionId: up.result.contentVersionId, expectedVersion: await version() });
     }
     await db.update(libraryContributions).set({ ...decided, status: "accepted", libraryMediaId: mediaId }).where(eq(libraryContributions.id, r.id));
     have[kind] = (have[kind] ?? 0) + 1;
@@ -441,20 +441,20 @@ async function copyPhotosInto(db: Db, store: FileStore, actor: Actor, libraryAir
   const pairs: { libraryMediaId: string; mediaId: string }[] = [];
   for (const l of lineup) {
     const { bytes } = await readContentBytes(db, store, l.contentVersionId);
-    let up = (await ingestUpload(db, store, actor, { filename: `${l.label}.jpg`, bytes, batchLabel: "From the Aircraft Media library" })).result;
+    let up = (await ingestUpload(db, store, actor, { automation: "library", filename: `${l.label}.jpg`, bytes, batchLabel: "From the Aircraft Media library" })).result;
     let [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, up.mediaId));
     // The workspace already has this exact photo, but retired or on another aircraft (e.g. it was wrongly put on a
     // sister aircraft and taken off again): a photo belongs to one aircraft, so this one gets its own copy.
     if (cur.lifecycleState !== "active" || (cur.reviewState === "approved" && !(await isOn(db, cur.id, targetAircraftId)))) {
       const copy = new Uint8Array(await sharp(bytes).jpeg({ quality: 92 }).toBuffer());
-      up = (await ingestUpload(db, store, actor, { filename: `${l.label}.jpg`, bytes: copy, batchLabel: "From the Aircraft Media library" })).result;
+      up = (await ingestUpload(db, store, actor, { automation: "library", filename: `${l.label}.jpg`, bytes: copy, batchLabel: "From the Aircraft Media library" })).result;
       [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, up.mediaId));
     }
     if (cur.reviewState !== "approved" || cur.lifecycleState !== "active") {
       const version = async () => (await db.select({ v: aircraftMedia.version }).from(aircraftMedia).where(eq(aircraftMedia.id, up.mediaId)))[0].v;
       await updateMediaMetadata(db, actor, randomUUID(), { mediaId: up.mediaId, expectedVersion: await version(), classification: l.classification });
       await setMediaAssociation(db, actor, randomUUID(), { mediaId: up.mediaId, expectedVersion: await version(), status: "actual_aircraft", aircraftId: targetAircraftId });
-      await approveMedia(db, actor, { mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
+      await approveMedia(db, actor, { method: "library", mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
     }
     pairs.push({ libraryMediaId: l.mediaId, mediaId: up.mediaId });
   }
@@ -721,14 +721,14 @@ export async function acceptUpdates(
       continue;
     }
     const { bytes } = await readContentBytes(db, store, m.currentContentVersionId ?? r.sourceContentVersionId);
-    const up = (await ingestUpload(db, store, lib, { filename: `${r.aircraftType} ${r.tail} ${kind} (newer).jpg`, bytes, batchLabel: "Platform library (newer photos)" })).result;
+    const up = (await ingestUpload(db, store, lib, { automation: "library", filename: `${r.aircraftType} ${r.tail} ${kind} (newer).jpg`, bytes, batchLabel: "Platform library (newer photos)" })).result;
     const [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, up.mediaId));
     if (cur.reviewState !== "approved") {
       const version = async () => (await db.select({ v: aircraftMedia.version }).from(aircraftMedia).where(eq(aircraftMedia.id, up.mediaId)))[0].v;
       const order = target ? (await db.select({ o: aircraftMedia.displayOrder }).from(aircraftMedia).where(eq(aircraftMedia.id, target.mediaId)))[0]?.o : undefined;
       await updateMediaMetadata(db, lib, randomUUID(), { mediaId: up.mediaId, expectedVersion: await version(), classification: kind, ...(order != null ? { displayOrder: order } : {}) });
       await setMediaAssociation(db, lib, randomUUID(), { mediaId: up.mediaId, expectedVersion: await version(), status: "actual_aircraft", aircraftId: libAc });
-      await approveMedia(db, lib, { mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
+      await approveMedia(db, lib, { method: "library", mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
     }
     if (target) {
       await retireMedia(db, lib, randomUUID(), { mediaId: target.mediaId });
@@ -970,7 +970,7 @@ export async function importLibraryPack(
     const addPhoto = async (kind: Classification, name: string, bytes: Uint8Array): Promise<string | null> => {
       const onThis = async (mediaId: string) => !!(await db.select({ id: mediaAssociations.id }).from(mediaAssociations)
         .where(and(eq(mediaAssociations.aircraftMediaId, mediaId), eq(mediaAssociations.aircraftId, acId), eq(mediaAssociations.active, true))))[0];
-      let up = await ingestUpload(db, store, lib, { filename: `${operatorName} ${label} ${name}`, bytes, batchLabel: "Platform library" });
+      let up = await ingestUpload(db, store, lib, { automation: "library", filename: `${operatorName} ${label} ${name}`, bytes, batchLabel: "Platform library" });
       let [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, up.result.mediaId));
       if (cur.reviewState === "approved") {
         if (await onThis(cur.id)) return `${label}: ${name} is already in the library`;
@@ -979,7 +979,7 @@ export async function importLibraryPack(
         // Each sister needs different bytes, so the copy steps down in quality until it is one the library lacks.
         for (let quality = 92; quality > 60 && cur.reviewState === "approved"; quality--) {
           const copy = new Uint8Array(await sharp(bytes).jpeg({ quality }).toBuffer());
-          up = await ingestUpload(db, store, lib, { filename: `${operatorName} ${label} ${name}`, bytes: copy, batchLabel: "Platform library" });
+          up = await ingestUpload(db, store, lib, { automation: "library", filename: `${operatorName} ${label} ${name}`, bytes: copy, batchLabel: "Platform library" });
           [cur] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, up.result.mediaId));
           if (cur.reviewState !== "approved" || (await onThis(cur.id))) break;
         }
@@ -989,7 +989,7 @@ export async function importLibraryPack(
       const version = async () => (await db.select({ v: aircraftMedia.version }).from(aircraftMedia).where(eq(aircraftMedia.id, mediaId)))[0].v;
       await updateMediaMetadata(db, lib, randomUUID(), { mediaId, expectedVersion: cur.version, classification: kind, rightsStatus: "unknown" });
       await setMediaAssociation(db, lib, randomUUID(), { mediaId, expectedVersion: await version(), status: "actual_aircraft", aircraftId: acId });
-      await approveMedia(db, lib, { mediaId, contentVersionId: up.result.contentVersionId, expectedVersion: await version() });
+      await approveMedia(db, lib, { method: "library", mediaId, contentVersionId: up.result.contentVersionId, expectedVersion: await version() });
       return null;
     };
 
