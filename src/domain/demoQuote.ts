@@ -83,7 +83,7 @@ export async function makeDemoQuote(db: Db, store: FileStore, input: DemoInput, 
   // An unchanged photo uploads as the same photo (same bytes): it is reused, restored if it had been retired.
   const keep = new Set<string>();
   for (const p of input.photos) {
-    const r = (await ingestUpload(db, store, me, { filename: p.name, bytes: p.bytes })).result;
+    const r = (await ingestUpload(db, store, me, { automation: "demo", filename: p.name, bytes: p.bytes })).result;
     if (!r.mediaId) throw new Error(`The photo ${p.name} could not be added.`);
     keep.add(r.mediaId);
     let m = (await getMediaDetail(db, me.tenantId, r.mediaId))!.media;
@@ -92,7 +92,7 @@ export async function makeDemoQuote(db: Db, store: FileStore, input: DemoInput, 
     await updateMediaMetadata(db, me, k(), { mediaId: r.mediaId, expectedVersion: m.version, classification: p.classification });
     await setMediaAssociation(db, me, k(), { mediaId: r.mediaId, expectedVersion: m.version + 1, status: "actual_aircraft", aircraftId });
     const d = (await getMediaDetail(db, me.tenantId, r.mediaId))!;
-    await approveMedia(db, me, { mediaId: r.mediaId, contentVersionId: d.media.currentContentVersionId!, expectedVersion: d.media.version });
+    await approveMedia(db, me, { method: "demo", mediaId: r.mediaId, contentVersionId: d.media.currentContentVersionId!, expectedVersion: d.media.version });
   }
   for (const l of await getLineup(db, { aircraftId, aircraftTypeId: typeId })) if (!keep.has(l.mediaId)) await retireMedia(db, me, k(), { mediaId: l.mediaId });
   const lineup = await getLineup(db, { aircraftId, aircraftTypeId: typeId });

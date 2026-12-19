@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, desc, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { aircraftTypes, organisations } from "@/db/schema";
+import { actionExecutions, users, aircraftTypes, organisations } from "@/db/schema";
 import { requireOwner } from "@/lib/session";
 import { findUploadSiblings, getMediaDetail } from "@/domain/media";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL, CLASSIFICATIONS, CLASSIFICATION_LABEL, guessClassificationFromFilename } from "@/domain/constants";
@@ -31,6 +31,16 @@ export default async function ReviewWorkspace({ params, searchParams }: { params
   const d = await getMediaDetail(db, actor.tenantId, id);
   if (!d || d.media.tenantId !== actor.tenantId) notFound();
   const { media, versions, association, proposals, evidence } = d;
+  const approvals = await db.select({
+    at: actionExecutions.completedAt, by: users.displayName,
+    method: sql<string | null>`${actionExecutions.result}->>'method'`,
+  }).from(actionExecutions)
+    .leftJoin(users, and(eq(users.id, actionExecutions.userId), eq(users.tenantId, actor.tenantId)))
+    .where(and(eq(actionExecutions.tenantId, actor.tenantId), eq(actionExecutions.actionName, "media.approve"),
+      eq(actionExecutions.status, "succeeded"), sql`${actionExecutions.result}->>'mediaId' = ${id}`))
+    .orderBy(desc(actionExecutions.completedAt));
+  const [sender] = await db.select({ name: users.displayName }).from(users)
+    .where(and(eq(users.tenantId, actor.tenantId), sql`${users.id}::text = ${evidence?.senderId ?? ""}`));
   const current = versions.find((v) => v.id === media.currentContentVersionId)!;
 
   const types = await db.select().from(aircraftTypes).where(and(eq(aircraftTypes.tenantId, actor.tenantId), eq(aircraftTypes.active, true))).orderBy(asc(aircraftTypes.model));
@@ -85,6 +95,11 @@ export default async function ReviewWorkspace({ params, searchParams }: { params
           <div className="card">
             <h3>{t("Source evidence")}</h3>
             <p className="small">{t("File:")} {evidence?.originalFilename ?? "–"} · {t("received {date}", { date: evidence?.receivedAt.toISOString().slice(0, 16).replace("T", " ") ?? "" })} · {evidence?.sourceKind}</p>
+            <p>{t("Uploaded by")} {sender?.name ?? t("Unknown")}</p>
+            {approvals.length > 0 && <details>
+              <summary>{t("Approval history")} ({approvals.length})</summary>
+              {approvals.map((a, i) => <p key={i}>{a.at?.toISOString()} · {a.by ?? t("Unknown")} · {a.method === "review" ? t("Manual review") : a.method ? t("Automated") + " (" + a.method + ")" : t("Method not recorded")}</p>)}
+            </details>}
             {evidence?.originalText && <pre className="cardtext">{evidence.originalText}</pre>}
 </div>
           {versions.length > 1 && (
@@ -232,7 +247,7 @@ export default async function ReviewWorkspace({ params, searchParams }: { params
                 </form>
               </div>
             )}
-            {media.reviewState === "rejected" && (
+            {!retired && (media.reviewState === "rejected" || media.reviewState === "approved") && (
               <form action={reopenAction}><Key /><input type="hidden" name="mediaId" value={media.id} /><input type="hidden" name="expectedVersion" value={media.version} /><button className="secondary" type="submit">{t("Reopen for review")}</button></form>
             )}
             {media.reviewState === "approved" && !retired && <p className="muted">{t("Approved. Changing the classification, association or crop returns it to review.")}</p>}

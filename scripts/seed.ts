@@ -47,7 +47,7 @@ async function demoImage(text: string, hue: number) {
 }
 
 async function add(text: string, hue: number, cls: Classification, assoc: { aircraftId?: string; typeId?: string }, approve: boolean) {
-  const r = (await ingestUpload(db, store, actor, { filename: `demo-${text}.png`, bytes: await demoImage(text, hue) })).result;
+  const r = (await ingestUpload(db, store, actor, { automation: "demo", filename: `demo-${text}.png`, bytes: await demoImage(text, hue) })).result;
   let v = 1;
   await updateMediaMetadata(db, actor, k(), { mediaId: r.mediaId, expectedVersion: v++, classification: cls });
   await setMediaAssociation(db, actor, k(), {
@@ -57,7 +57,7 @@ async function add(text: string, hue: number, cls: Classification, assoc: { airc
   });
   if (approve) {
     const d = (await getMediaDetail(db, actor.tenantId, r.mediaId))!;
-    await approveMedia(db, actor, { mediaId: r.mediaId, contentVersionId: d.media.currentContentVersionId!, expectedVersion: d.media.version });
+    await approveMedia(db, actor, { method: "demo", mediaId: r.mediaId, contentVersionId: d.media.currentContentVersionId!, expectedVersion: d.media.version });
   }
 }
 

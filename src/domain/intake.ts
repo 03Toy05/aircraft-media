@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { aircraftMedia, mediaAssociations, mediaContentVersions, processingProposals, sourceEvidence } from "../db/schema";
 import type { Db } from "../db/client";
 import { runAction, type Actor } from "./action";
@@ -91,7 +91,8 @@ export async function ingestPdf(db: Db, store: FileStore, actor: Actor, input: {
           .select({ mediaId: aircraftMedia.id, cvId: mediaContentVersions.id })
           .from(mediaContentVersions)
           .innerJoin(aircraftMedia, eq(aircraftMedia.id, mediaContentVersions.aircraftMediaId))
-          .where(and(eq(aircraftMedia.tenantId, actor.tenantId), eq(mediaContentVersions.contentHash, imgHash), eq(aircraftMedia.lifecycleState, "active")))
+          .leftJoin(sourceEvidence, eq(sourceEvidence.id, aircraftMedia.createdSourceEvidenceId))
+          .where(and(sql`${sourceEvidence.metadata}->>'automation' is null`, eq(aircraftMedia.tenantId, actor.tenantId), eq(mediaContentVersions.contentHash, imgHash), eq(aircraftMedia.lifecycleState, "active")))
           .limit(1);
         if (already) {
           extracted.push({ mediaId: already.mediaId, contentVersionId: already.cvId, page: img.page, objectName: img.objectName, width: img.width, height: img.height });
@@ -159,7 +160,7 @@ export interface ReviewStanding {
   waiting: string[];
   /** Removed or rejected before; sent again, so back in Review. */
   reopened: string[];
-  /** Approved before: already on an aircraft (or a type), nothing to review. */
+  /** Approved before: confirm the existing assignment in Review. */
   approved: { mediaId: string; aircraftId: string | null }[];
 }
 
@@ -168,14 +169,38 @@ export interface ReviewStanding {
  * keeps its earlier state. One that was removed or rejected comes back to Review, since it was just sent again on
  * purpose; one already approved stays where it is, and the upload says so instead of claiming it is waiting.
  */
-export async function bringBackForReview(db: Db, actor: Actor, mediaIds: string[]): Promise<ReviewStanding> {
+export async function bringBackForReview(db: Db, actor: Actor, mediaIds: string[], cardText?: string | null): Promise<ReviewStanding> {
   const out: ReviewStanding = { waiting: [], reopened: [], approved: [] };
   for (const id of [...new Set(mediaIds)]) {
     const [m] = await db.select().from(aircraftMedia).where(and(eq(aircraftMedia.id, id), eq(aircraftMedia.tenantId, actor.tenantId)));
-    if (!m || m.lifecycleState !== "active") continue;
+    if (!m) continue;
+    if (m.lifecycleState === "retired") {
+      // Restore and reset approval atomically so the old assignment never goes live on upload.
+      await runAction({
+        db, actor, name: "media.restoreForReview", idempotencyKey: `${id}:${m.version}`,
+        input: { mediaId: id, expectedVersion: m.version },
+        handler: async tx => {
+          const [restored] = await tx.update(aircraftMedia)
+            .set({ lifecycleState: "active", reviewState: "needs_review", rejectionReason: null,
+              version: m.version + 1, updatedAt: new Date() })
+            .where(and(eq(aircraftMedia.id, id), eq(aircraftMedia.tenantId, actor.tenantId),
+              eq(aircraftMedia.lifecycleState, "retired"), eq(aircraftMedia.version, m.version)))
+            .returning({ mediaId: aircraftMedia.id });
+          if (!restored) throw invalid("Confirm this photo in Review.");
+          return restored;
+        },
+      });
+      out.reopened.push(id);
+      continue;
+    }
     if (m.reviewState === "approved") {
       const [a] = await db.select({ aircraftId: mediaAssociations.aircraftId }).from(mediaAssociations)
         .where(and(eq(mediaAssociations.aircraftMediaId, id), eq(mediaAssociations.active, true)));
+      // Keep the published assignment intact until the owner decides in Review.
+      await db.insert(processingProposals).values({
+        tenantId: actor.tenantId, aircraftMediaId: id, proposalType: "reupload", provider: "upload",
+        proposal: { version: m.version, cardText: cardText?.trim() || null, userId: actor.id },
+      });
       out.approved.push({ mediaId: id, aircraftId: a?.aircraftId ?? null });
     } else if (m.reviewState === "rejected") {
       await reopenMedia(db, actor, `reopen-on-upload:${id}:${m.version}`, { mediaId: id, expectedVersion: m.version });
