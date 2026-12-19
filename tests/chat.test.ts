@@ -43,6 +43,15 @@ describe("Review: card text with a starred note", () => {
 });
 
 describe("Quick add: confirm", () => {
+  it("stages a fully classified chat upload for explicit Review", async () => {
+    const mediaId = await photo("Cabin.png", 181);
+    const result = await applyChatProposal(t.db, t.actor, key(), {
+      ...base, mediaIds: [mediaId], classifications: { [mediaId]: "cabin" },
+      aircraftTypeId: g280, aircraft: { mode: "none" }, deferApproval: true,
+    });
+    expect(result.photos[0].outcome).toBe("left_in_review");
+  });
+
   it("creates operator and aircraft, classifies from the choice, and approves the photo as this aircraft", async () => {
     const mediaId = await photo("G280 Int 1.png", 1);
     const r = await applyChatProposal(t.db, t.actor, key(), {
