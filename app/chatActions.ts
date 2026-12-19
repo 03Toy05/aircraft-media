@@ -7,7 +7,7 @@ import { getDb } from "@/db/client";
 import { aircraftMedia } from "@/db/schema";
 import { getFileStore } from "@/storage";
 import { requireUser } from "@/lib/session";
-import { exportAfterResponse } from "@/lib/cbosExportRunner";
+
 import { DomainError } from "@/domain/errors";
 import { bringBackForReview, ingestPdf } from "@/domain/intake";
 import { libraryScope } from "@/domain/library";
@@ -114,7 +114,7 @@ async function turn(fd: FormData): Promise<TurnResult> {
     try {
       if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
         const r = await ingestPdf(db, store, actor, { filename: f.name, bytes, cardText: message || null, batchId });
-        await bringBackForReview(db, actor, r.result.extracted.map((x) => x.mediaId)); // removed earlier: usable again
+        await bringBackForReview(db, actor, r.result.extracted.map((x) => x.mediaId), message); // removed earlier: usable again
         for (const x of r.result.extracted) photos.push(await photoFor(db, actor.tenantId, x.mediaId, f.name));
         // Say why, so the broker knows what to do: skipped photos with their reasons, or a PDF with no photo files inside.
         const real = r.result.skipped.filter((s) => !/likely decorative|image mask/.test(s.reason));
@@ -126,7 +126,7 @@ async function turn(fd: FormData): Promise<TurnResult> {
         } else if (why) failures.push(r.result.extracted.length === 1 ? t("{file}: {n} photo taken out; some could not be: {why}.", { file: f.name, n: 1, why }) : t("{file}: {n} photos taken out; some could not be: {why}.", { file: f.name, n: r.result.extracted.length, why }));
       } else {
         const r = await ingestUpload(db, store, actor, { filename: f.name, bytes, cardText: message || null, batchId });
-        await bringBackForReview(db, actor, [r.result.mediaId]);
+        await bringBackForReview(db, actor, [r.result.mediaId], message);
         if (draft.photos.some((p) => p.mediaId === r.result.mediaId)) continue; // same photo sent twice in this chat
         photos.push(await photoFor(db, actor.tenantId, r.result.mediaId, f.name, r.replayed ? t("uploaded before") : undefined));
       }
@@ -166,6 +166,7 @@ async function turn(fd: FormData): Promise<TurnResult> {
   // The owner said yes: apply exactly what the last summary listed.
   const d = turn.draft;
   const applied = await applyChatProposal(db, actor, d.submitKey, {
+    deferApproval: true,
     mediaIds: d.photos.map((p) => p.mediaId),
     classifications: Object.fromEntries(d.photos.map((p) => [p.mediaId, p.classification])),
     operatorId: d.operator.kind === "existing" || d.operator.kind === "alias_of" ? d.operator.id : null,
@@ -181,9 +182,9 @@ async function turn(fd: FormData): Promise<TurnResult> {
     base: d.base ?? undefined,
     evidenceText: d.evidence.join("\n") || null,
   });
-  if (applied.photos.some((p) => p.outcome === "approved")) exportAfterResponse(session);
+
   revalidatePath("/", "layout");
   const say = [tr(L, "Done."), ...applied.steps.map((x) => trStep(L, x)), ...applied.photos.map((p) => tr(L, "Photo: {detail}", { detail: trStep(L, p.detail) }))];
   // The quote shown earlier in this chat stays, so prices and changes can still be typed after adding photos.
-  return { draft: { ...emptyDraft(randomUUID()), lang: L, quote: d.quote }, reply: { say, chips: [], ready: false, done: true }, failures, applied };
+  return { draft: { ...emptyDraft(randomUUID()), lang: L, quote: d.quote }, reply: { say, chips: [], ready: false, done: true, link: d.photos.length ? { href: "/review", label: "Review photos" } : undefined }, failures, applied };
 }
