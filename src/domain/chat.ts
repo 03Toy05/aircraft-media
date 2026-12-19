@@ -51,6 +51,7 @@ export async function matchCard(db: Q, tenantId: string, parsed: ParsedCard): Pr
 }
 
 export interface ApplyInput {
+  deferApproval?: boolean;
   mediaIds: string[];
   /** Per photo: the classification to set (unclassified = leave it for review). */
   classifications: Record<string, Classification>;
@@ -149,6 +150,9 @@ export async function applyChatProposal(db: Db, actor: Actor, key: string, input
       const reasons: string[] = [];
       let [m] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, mediaId));
       if (!m || m.tenantId !== actor.tenantId) throw new DomainError("NOT_FOUND", "Photo not found");
+      if (input.deferApproval && m.reviewState !== "needs_review")
+        return { mediaId, outcome: "left_in_review", detail: "Existing photo unchanged. Open Review to check it." };
+      if (input.deferApproval) reasons.push("confirm in Review");
       if (cls && (CLASSIFICATIONS as readonly string[]).includes(cls) && cls !== "unclassified") {
         await updateMediaMetadata(db, actor, `${key}:meta:${mediaId}`, { mediaId, expectedVersion: m.version, classification: cls });
         [m] = await db.select().from(aircraftMedia).where(eq(aircraftMedia.id, mediaId));
