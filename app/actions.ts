@@ -124,14 +124,14 @@ async function uploadOne(actor: Actor, db: Awaited<ReturnType<typeof getDb>>, st
       status = r.replayed ? "duplicate" : "new";
     }
     // Photos the workspace already had are reused: say where each one is, and bring removed ones back to Review.
-    const st = await bringBackForReview(db, actor, ids);
+    const st = await bringBackForReview(db, actor, ids, cardText);
     const where: string[] = [];
     if (st.waiting.length) where.push(t("{n} waiting in Review", { n: st.waiting.length }));
     if (st.reopened.length) where.push(t("{n} removed earlier, now back in Review", { n: st.reopened.length }));
     if (st.approved.length) {
       const planes = [...new Set(st.approved.map((a) => a.aircraftId).filter((x): x is string => !!x))];
       const names = (await Promise.all(planes.map((id) => dir.getAircraftCard(db, id)))).filter(Boolean).map((c) => [c!.operator, c!.aircraft, c!.tailNumber].filter(Boolean).join(" "));
-      where.push(names.length ? t("{n} already approved (on {names}), so not in Review", { n: st.approved.length, names: names.join("; ") }) : t("{n} already approved, so not in Review", { n: st.approved.length }));
+      where.push(names.length ? t("{n} already approved (on {names}), check the existing assignment in Review", { n: st.approved.length, names: names.join("; ") }) : t("{n} already approved, check the existing assignment in Review", { n: st.approved.length }));
     }
     return {
       result: { name: f.name, status, mediaId: [...st.waiting, ...st.reopened][0] ?? ids[0], detail: [detail, where.join("; ")].filter(Boolean).join(". "), ...(st.approved.length ? { alreadyApproved: true } : {}) },
@@ -145,6 +145,8 @@ async function uploadOne(actor: Actor, db: Awaited<ReturnType<typeof getDb>>, st
 
 /** Where to go after an upload: straight to Review when everything went in, otherwise the list of what happened. */
 async function afterUpload(results: UploadResult[], toReview: number): Promise<string> {
+  if (results.some(r => r.alreadyApproved) && results.every(r => r.status !== "failed" && r.status !== "partial"))
+    return withParam("/review", "ok", (await serverT())("Existing photos kept their approval. Check their assignments below."));
   if (toReview && results.every((r) => r.status !== "failed" && r.status !== "partial") && results.every((r) => !r.alreadyApproved && !/already approved/.test(r.detail ?? ""))) {
     const t = await serverT();
     return withParam("/review", "ok", toReview === 1 ? t("{n} photo waiting in Review. Check the views and details of each set, then save it.", { n: toReview }) : t("{n} photos waiting in Review. Check the views and details of each set, then save it.", { n: toReview }));
@@ -502,6 +504,12 @@ export async function rejectAction(fd: FormData) {
     media.rejectMedia(db, actor, key(fd), { mediaId: id, expectedVersion: Number(str(fd, "expectedVersion")), reason: str(fd, "reason") }),
     "/review",
   );
+}
+
+export async function keepAssignment(fd: FormData) {
+  const { actor, db } = await ctx();
+  await media.keepReupload(db, actor, str(fd, "mediaId"), str(fd, "requestId"));
+  revalidatePath("/review");
 }
 
 export async function reopenAction(fd: FormData) {
