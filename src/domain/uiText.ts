@@ -19,6 +19,25 @@ export type UiParams = Record<string, string | number>;
 
 /** English (with {placeholders}) -> Traditional Chinese. */
 export const UI_HANT: Record<string, string> = {
+  "Confirm this photo in Review.": "請在審核中確認這張相片。",
+  "Only active approved or rejected photos can be reopened.": "只有使用中、已批核或已拒絕的相片才可重新開啟。",
+  "{n} already approved (on {names}), check the existing assignment in Review": "{n} 張已批核（在 {names}），請在審核中確認所屬飛機",
+  "{n} already approved, check the existing assignment in Review": "{n} 張已批核，請在審核中確認所屬飛機",
+  "Existing photos kept their approval. Check their assignments below.": "原有相片仍已批核。請在下方確認所屬飛機。",
+  "Choose an aircraft or type": "選擇飛機或機型",
+  "Find an approved photo to review again": "尋找已批核的相片重新審核",
+  "Previously approved photos uploaded again": "再次上載的已批核相片",
+  "Keep the current assignment or reopen the photo. Reopening removes it from approved photos until you approve it again.": "可保留目前的設定或重新開啟相片。重新開啟後，相片會從已批核相片移除，直到再次批核。",
+  "Check assignment": "確認所屬飛機",
+  "Review history or reassign": "查看記錄或更改所屬飛機",
+  "Keep assignment": "保留目前設定",
+  "Newer": "較新",
+  "Older": "較早",
+  "Uploaded by": "上載者",
+  "Approval history": "批核記錄",
+  "Manual review": "人手審核",
+  "Automated": "自動",
+  "Method not recorded": "未記錄方式",
   // ---- top bar, phone menu, sign-in
   "Dashboard": "主頁",
   "Review": "審核",
