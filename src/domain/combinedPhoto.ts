@@ -133,7 +133,7 @@ export async function makeCombinedPhoto(db: Db, store: FileStore, actor: Actor, 
   const old = opts.replace ? (await existingCombined(db, actor.tenantId, scope)).filter((c) => c.generated) : [];
 
   const name = scope.kind === "aircraft" ? `Combined ${scope.aircraftId.slice(0, 8)}.jpg` : `Combined type ${scope.aircraftTypeId.slice(0, 8)}.jpg`;
-  const up = (await ingestUpload(db, store, actor, {
+  const up = (await ingestUpload(db, store, actor, { automation: "combined",
     filename: name,
     bytes: new Uint8Array(jpg),
     batchLabel: "Combined photo made by Aircraft Media",
@@ -144,7 +144,7 @@ export async function makeCombinedPhoto(db: Db, store: FileStore, actor: Actor, 
   await setMediaAssociation(db, actor, randomUUID(), scope.kind === "aircraft"
     ? { mediaId: up.mediaId, expectedVersion: await version(), status: "actual_aircraft", aircraftId: scope.aircraftId }
     : { mediaId: up.mediaId, expectedVersion: await version(), status: "representative_type", aircraftTypeId: scope.aircraftTypeId });
-  await approveMedia(db, actor, { mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
+  await approveMedia(db, actor, { method: "combined", mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await version() });
   for (const o of old) if (o.mediaId !== up.mediaId) await retireMedia(db, actor, randomUUID(), { mediaId: o.mediaId });
   return { made: true, mediaId: up.mediaId, replaced: old.length };
 }
