@@ -43,6 +43,7 @@ export interface DriveSource {
 }
 
 export interface UploadInput {
+  automation?: "library" | "combined" | "demo";
   filename: string;
   bytes: Uint8Array;
   cardText?: string | null;
@@ -85,7 +86,7 @@ export async function ingestUpload(db: Db, store: FileStore, actor: Actor, input
     db,
     actor,
     name: drive ? "media.importDrive" : "media.upload",
-    idempotencyKey: drive ? `drive:${drive.fileId}:${drive.revision}` : `sha256:${hash}`,
+    idempotencyKey: drive ? `drive:${drive.fileId}:${drive.revision}` : input.automation ? `${input.automation}:sha256:${hash}` : `sha256:${hash}`,
     input: drive ? { fileId: drive.fileId, revision: drive.revision } : { hash },
     fingerprintOf: drive ? { fileId: drive.fileId, revision: drive.revision } : { hash }, // renamed re-upload is a retry, not key reuse
     handler: async (tx) => {
@@ -103,7 +104,7 @@ export async function ingestUpload(db: Db, store: FileStore, actor: Actor, input
           senderId: actor.id,
           originalText: input.cardText?.trim() || null,
           contentHash: hash,
-          metadata: { mime, uploadedVia: drive ? "drive-import" : input.generated ? "generated" : "web", ...(input.generated ? { generated: input.generated } : {}), ...(input.batchId ? { batchId: input.batchId } : {}), ...(input.batchLabel ? { batchLabel: input.batchLabel } : {}), ...(view.reason ? { autoView: view.classification, autoViewReason: view.reason } : {}) },
+          metadata: { mime, ...(input.automation ? { automation: input.automation } : {}), uploadedVia: drive ? "drive-import" : input.generated ? "generated" : "web", ...(input.generated ? { generated: input.generated } : {}), ...(input.batchId ? { batchId: input.batchId } : {}), ...(input.batchLabel ? { batchLabel: input.batchLabel } : {}), ...(view.reason ? { autoView: view.classification, autoViewReason: view.reason } : {}) },
         })
         .returning({ id: sourceEvidence.id });
       const [media] = await tx
@@ -276,7 +277,7 @@ export function setMediaAssociation(db: Db, actor: Actor, key: string, input: As
 }
 
 /** Approve one exact content version. Idempotent per (content version, media version, actor). */
-export function approveMedia(db: Db, actor: Actor, input: { mediaId: string; contentVersionId: string; expectedVersion: number }) {
+export function approveMedia(db: Db, actor: Actor, input: { method?: "library" | "combined" | "demo"; mediaId: string; contentVersionId: string; expectedVersion: number }) {
   return runAction({
     db,
     actor,
@@ -289,13 +290,19 @@ export function approveMedia(db: Db, actor: Actor, input: { mediaId: string; con
       if (m.lifecycleState !== "active") throw conflict("MEDIA_RETIRED", "Retired media cannot be approved. Restore it first.");
       if (m.currentContentVersionId !== input.contentVersionId) throw conflict("CONTENT_CHANGED", "The photo content changed since you reviewed it.");
       if (m.reviewState !== "needs_review") throw conflict("NOT_IN_REVIEW", "Media is {state}, not awaiting review.", undefined, { state: m.reviewState });
+      if (input.method) {
+        const [source] = m.createdSourceEvidenceId ? await tx.select().from(sourceEvidence)
+          .where(and(eq(sourceEvidence.id, m.createdSourceEvidenceId), eq(sourceEvidence.tenantId, actor.tenantId))) : [];
+        if ((source?.metadata as { automation?: string } | undefined)?.automation !== input.method)
+          throw conflict("MANUAL_REVIEW_REQUIRED", "Confirm this photo in Review.");
+      }
       if (m.primaryClassification === "unclassified") throw invalid("Choose a classification before approving");
       if (m.associationStatus === "unresolved") throw invalid("Resolve the association (actual aircraft or representative type) before approving");
       await tx
         .update(aircraftMedia)
         .set({ reviewState: "approved", rejectionReason: null, version: m.version + 1, updatedAt: new Date() })
         .where(eq(aircraftMedia.id, m.id));
-      return { mediaId: m.id, version: m.version + 1 };
+      return { mediaId: m.id, version: m.version + 1, method: input.method ?? "review" };
     },
   });
 }
@@ -320,6 +327,20 @@ export function rejectMedia(db: Db, actor: Actor, key: string, input: { mediaId:
   });
 }
 
+export async function keepReupload(db: Db, actor: Actor, mediaId: string, requestId: string) {
+  await db.transaction(async tx => {
+    const scope = and(eq(processingProposals.tenantId, actor.tenantId),
+      eq(processingProposals.aircraftMediaId, mediaId), eq(processingProposals.proposalType, "reupload"),
+      eq(processingProposals.state, "pending"));
+    const [request] = await tx.select().from(processingProposals).where(and(scope, eq(processingProposals.id, requestId)));
+    if (!request) return;
+    const photo = await loadMedia(tx, actor, mediaId);
+    if (photo.version !== request.proposal.version || photo.reviewState !== "approved") return;
+    await tx.update(processingProposals).set({ state: "rejected", reviewedBy: actor.id, reviewedAt: new Date() })
+      .where(and(scope, sql`${processingProposals.createdAt} <= (select created_at from processing_proposals where id = ${requestId})`));
+  });
+}
+
 export function reopenMedia(db: Db, actor: Actor, key: string, input: { mediaId: string; expectedVersion: number }) {
   return runAction({
     db,
@@ -330,7 +351,8 @@ export function reopenMedia(db: Db, actor: Actor, key: string, input: { mediaId:
     handler: async (tx) => {
       const m = await loadMedia(tx, actor, input.mediaId);
       checkVersion(m, input.expectedVersion);
-      if (m.reviewState !== "rejected") throw conflict("NOT_REJECTED", "Only rejected media can be reopened.");
+      if (m.lifecycleState !== "active" || !["approved", "rejected"].includes(m.reviewState))
+        throw conflict("NOT_REOPENABLE", "Only active approved or rejected photos can be reopened.");
       await tx.update(aircraftMedia).set({ reviewState: "needs_review", version: m.version + 1, updatedAt: new Date() }).where(eq(aircraftMedia.id, m.id));
       return { mediaId: m.id, version: m.version + 1 };
     },
@@ -816,7 +838,7 @@ export async function listWaitingGroups(db: Q, tenantId: string): Promise<Waitin
     g.associatedAircraftId ??= r.a?.aircraftId ?? null;
     g.label ??= (r.ev.metadata as { batchLabel?: string } | null)?.batchLabel ?? (r.ev.parentEvidenceId ? parents.get(r.ev.parentEvidenceId)?.label ?? null : null);
   });
-  return [...groups.values()].reverse();
+  return [...groups.values()].sort((a, b) => b.photos[b.photos.length - 1].receivedAt.getTime() - a.photos[a.photos.length - 1].receivedAt.getTime());
 }
 
 /** Other photos still waiting in Review that came with this one (see listWaitingGroups). */
