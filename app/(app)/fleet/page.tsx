@@ -1,7 +1,8 @@
+import { fleetSnapshot } from "@/domain/fleetCache";
 import Link from "next/link";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { aircraftInformationVersions as info, aircraftTypes, organisations } from "@/db/schema";
+import { organisations } from "@/db/schema";
 import { requireOwner } from "@/lib/session";
 import { serverT } from "@/lib/uiLang";
 import Icon from "../../_components/Icon";
@@ -12,10 +13,9 @@ import { LIBRARY_TENANT_ID, libraryScope, readyLibraryAircraft, scopeHasAircraft
 import { orgAliasesFor } from "@/domain/directory";
 import FleetSearch, { type FleetSuggestion } from "../../_components/FleetSearch";
 import RememberFilters from "../../_components/RememberFilters";
-import { fleetRows, getAircraftNames, type FleetRow } from "@/domain/catalogue";
+import { getAircraftNames, type FleetRow } from "@/domain/catalogue";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL } from "@/domain/constants";
-import { resolveAircraftTypes, tidyExistingPlaces } from "@/domain/directory";
-import { getLineups } from "@/domain/media";
+import { resolveAircraftTypes } from "@/domain/directory";
 import { STANDARD_AIRCRAFT_TYPES } from "@/domain/standardTypes";
 import {
   addTypeAliasAction, createAircraftAction, createOperatorThenAircraftAction, createOrganisationAction, createTypeAction, loadStandardTypesAction, setOrgRegionAction, setTypeCategoryAction,
@@ -35,13 +35,7 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const { actor, readOnly } = session;
   const t = await serverT();
   const db = await getDb();
-  if (!readOnly) await tidyExistingPlaces(db, actor.tenantId); // "HK" saved before the city list -> "Hong Kong"
-  const orgRows = await db.select().from(organisations).where(eq(organisations.tenantId, actor.tenantId)).orderBy(asc(organisations.canonicalName));
-  // Each operator with its other names ("VJ"), so the search finds them too.
-  const ownAliases = await orgAliasesFor(db, actor.tenantId);
-  const orgs = orgRows.map((o) => ({ ...o, aliases: ownAliases.filter((a) => a.organisationId === o.id).map((a) => a.alias) }));
-  const types = await db.select().from(aircraftTypes).where(eq(aircraftTypes.tenantId, actor.tenantId)).orderBy(asc(aircraftTypes.model));
-  const rows = await fleetRows(db, actor.tenantId);
+  const { orgs, types, rows, facts, loadDetails } = await fleetSnapshot(db, actor.tenantId, readOnly);
   const tq = (one(sp.tq) ?? "").trim();
   const found = tq ? (await resolveAircraftTypes(db, actor.tenantId, tq)).slice(0, 12) : [];
   const tailInUse = (one(sp.error) ?? "").includes("another aircraft");
@@ -49,8 +43,6 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const openAircraft = add === "aircraft" || !!one(sp.tail) || !!one(sp.typeId) || tailInUse;
   const openOperator = add === "operator";
 
-  const facts = await db.select({ id: info.aircraftId, yom: info.yom, yor: info.yor, capacity: info.capacity, wifi: info.wifiStatus })
-    .from(info).where(and(eq(info.isCurrent, true), inArray(info.aircraftId, rows.map(r => r.aircraftId))));
   const cardMap = new Map(facts.map(c => [c.id, c]));
   const details = new Map<string, { card: ReturnType<typeof cardMap.get>; notes?: string | null; photos: import("@/domain/media").LineupItem[] }>();
 
@@ -83,7 +75,7 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
             {d.photos.map((p) => (
               <a key={p.contentVersionId} href={`/api/media/${p.contentVersionId}`} target="_blank" title={p.label}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`/api/media/${p.contentVersionId}`} alt={p.label} loading="lazy" />
+                <img src={`/api/media/${p.contentVersionId}?preview=1`} alt={p.label} loading="lazy" />
               </a>
             ))}
           </div>
@@ -115,9 +107,7 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   );
   const shown = shownGroups.map((g) => g.org);
   const visible = [...shownGroups.flatMap(g => g.aircraft), ...unassigned];
-  const [lineups, notes] = await Promise.all([getLineups(db, visible),
-    db.select({ id: info.aircraftId, notes: info.notes }).from(info)
-      .where(and(eq(info.isCurrent, true), inArray(info.aircraftId, visible.map(r => r.aircraftId))))]);
+  const [lineups, notes] = await loadDetails(visible);
   const notesById = new Map(notes.map(r => [r.id, r.notes]));
   for (const r of visible) details.set(r.aircraftId, { card: cardMap.get(r.aircraftId), notes: notesById.get(r.aircraftId), photos: (lineups.get(r.aircraftId) ?? []).slice(0, 4) });
 

@@ -35,7 +35,7 @@ export default async function AllPhotos({ searchParams }: { searchParams: SP }) 
             {rows.map((m) => (
               <Link key={m.id} href={`/review/${m.id}`} title={t(CLASSIFICATION_LABEL[m.primaryClassification])}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`/api/media/${m.currentContentVersionId}`} alt={t(CLASSIFICATION_LABEL[m.primaryClassification])} loading="lazy" />
+                <img src={`/api/media/${m.currentContentVersionId}?preview=1`} alt={t(CLASSIFICATION_LABEL[m.primaryClassification])} loading="lazy" />
               </Link>
             ))}
           </div>
