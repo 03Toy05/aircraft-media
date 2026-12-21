@@ -2,10 +2,10 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { aircraft, aircraftTypes, organisations } from "../db/schema";
 import { fleetLink, looksLikeFleetRequest, parseFleetQuery, runFleetQuery, sortAircraft } from "./fleetQuery";
-import { getCatalogue } from "./catalogue";
+import { fleetRows } from "./catalogue";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL, normalizeKey, normalizeRegistration, type Classification } from "./constants";
 import { isChinese, plural, tr, trUnderstood, trWifi, type ChatLang } from "./toyText";
-import { getAircraftCard, orgAliasesFor } from "./directory";
+import { getAircraftCard, getAircraftCards, orgAliasesFor } from "./directory";
 import { getLineup } from "./media";
 import { buildQuote, buildQuoteParts } from "./quote";
 import { getQuoteTemplates } from "./quoteTemplates";
@@ -55,7 +55,7 @@ const WANTS_PHOTOS = /\b(photos?|pictures?|pics?|images?)\b|相片|照片|圖片
 /** Answers a lookup question from the directory. Returns null when nothing in the message matches anything you have. */
 export async function answerLookup(db: Db, tenantId: string, message: string, lang?: ChatLang): Promise<LookupAnswer | null> {
   const sentence = normalizeKey(message);
-  const rows = await getCatalogue(db, tenantId);
+  const rows = await fleetRows(db, tenantId);
   const wantsPhotos = WANTS_PHOTOS.test(message);
 
   const orgs = await db.select().from(organisations).where(eq(organisations.tenantId, tenantId));
@@ -99,13 +99,12 @@ const categoryKeyOf = (englishLabel: string) => AIRCRAFT_CATEGORIES.find((c) => 
  */
 export async function answerFleet(db: Db, tenantId: string, message: string, lang?: ChatLang): Promise<{ say: string[]; link: { href: string; label: string } } | null> {
   const orgs = await db.select().from(organisations).where(eq(organisations.tenantId, tenantId));
-  const rows = await getCatalogue(db, tenantId);
+  const rows = await fleetRows(db, tenantId);
   const types = await db.select().from(aircraftTypes).where(eq(aircraftTypes.tenantId, tenantId));
   const parsed = parseFleetQuery(message, { orgs: orgs.filter((o) => o.active), rows });
   if (!looksLikeFleetRequest(message, parsed)) return null;
 
-  const cards = new Map<string, Awaited<ReturnType<typeof getAircraftCard>>>();
-  for (const r of rows) cards.set(r.aircraftId, await getAircraftCard(db, r.aircraftId));
+  const cards = await getAircraftCards(db, rows.map(r => r.aircraftId));
   const result = runFleetQuery({ orgs: orgs.filter((o) => o.active), rows, types, cards }, parsed.query);
 
   const line = (r: (typeof rows)[number]) => {
@@ -146,7 +145,7 @@ export async function answerFleet(db: Db, tenantId: string, message: string, lan
 /** Just enough of the directory to read a sentence's filters (regions, bases). */
 export async function fleetBasics(db: Db, tenantId: string) {
   const orgs = await db.select().from(organisations).where(eq(organisations.tenantId, tenantId));
-  return { orgs: orgs.filter((o) => o.active), rows: await getCatalogue(db, tenantId) };
+  return { orgs: orgs.filter((o) => o.active), rows: await fleetRows(db, tenantId) };
 }
 
 /**

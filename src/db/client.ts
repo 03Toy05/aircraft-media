@@ -22,6 +22,28 @@ export async function createMemoryDb(): Promise<Db> {
   return db as unknown as Db;
 }
 
+// Render logs: incoming Postgres socket bytes per process, including protocol overhead.
+// Diagnostic only. Neon remains authoritative for monthly allowance and cross-instance totals.
+export function trackDbTransfer(pool: Pool) {
+  const seen = new WeakMap<object, number>();
+  let bytes = 0, leases = 0, last = Date.now();
+  pool.on("release", (_error, client) => {
+    const socket = (client as unknown as { connection?: { stream?: { bytesRead?: number } } }).connection?.stream;
+    const n = socket?.bytesRead;
+    if (!socket || typeof n !== "number") return;
+    const delta = Math.max(0, n - (seen.get(socket) ?? 0));
+    seen.set(socket, n);
+    bytes += delta;
+    leases++;
+    const now = Date.now();
+    if (now - last >= 300000 || bytes >= 5_000_000) {
+      console.info("db_transfer", JSON.stringify({ bytes, leases, elapsedMs: now - last }));
+      last = now;
+      bytes = leases = 0;
+    }
+  });
+}
+
 const g = globalThis as unknown as { __aircraftDb?: Promise<Db> };
 
 /**
@@ -33,6 +55,7 @@ export function getDb(): Promise<Db> {
     g.__aircraftDb = (async () => {
       if (process.env.DATABASE_URL) {
         const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+        trackDbTransfer(pool);
         const db = drizzlePg(pool, { schema });
         await migratePg(db, { migrationsFolder: MIGRATIONS });
         return db as unknown as Db;

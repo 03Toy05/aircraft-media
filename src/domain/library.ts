@@ -379,15 +379,16 @@ export async function setLibraryAccess(db: Db, userId: string, on: boolean) {
  */
 export type LibraryScope = { all: true } | { all: false; operators: Set<string>; aircraft: Set<string> };
 
-export async function libraryScope(db: Db, s: { isAdmin: boolean; actor: { id: string } }): Promise<LibraryScope | null> {
+export async function libraryScope(db: Db, s: { isAdmin: boolean; actor: { id: string } }, forMedia?: string): Promise<LibraryScope | null> {
   if (s.isAdmin) return { all: true };
   const [u] = await db.select({ on: users.libraryAccess, ops: users.libraryOperators }).from(users).where(eq(users.id, s.actor.id));
   if (!u?.on) return null;
   const chosen = u.ops == null ? null : new Set(u.ops);
-  const ready = await readyLibraryAircraft(db);
+  const ready = await readyLibraryAircraft(db, forMedia);
+  if (!ready.size) return { all: false, operators: new Set(), aircraft: new Set() };
   const links = await db.select({ aircraftId: organisationAircraftRelationships.aircraftId, operatorId: organisationAircraftRelationships.organisationId })
     .from(organisationAircraftRelationships).innerJoin(aircraft, eq(aircraft.id, organisationAircraftRelationships.aircraftId))
-    .where(and(eq(organisationAircraftRelationships.role, "operator"), eq(organisationAircraftRelationships.active, true), eq(aircraft.tenantId, LIBRARY_TENANT_ID)));
+    .where(and(inArray(aircraft.id, [...ready]), eq(organisationAircraftRelationships.role, "operator"), eq(organisationAircraftRelationships.active, true), eq(aircraft.tenantId, LIBRARY_TENANT_ID)));
   const operatorOf = new Map(links.map((l) => [l.aircraftId, l.operatorId]));
   const acs = [...ready].filter((id) => !chosen || chosen.has(operatorOf.get(id) ?? "-"));
   const operators = new Set(acs.map((id) => operatorOf.get(id)).filter((o): o is string => !!o));
@@ -395,11 +396,13 @@ export async function libraryScope(db: Db, s: { isAdmin: boolean; actor: { id: s
 }
 
 /** Library aircraft with at least one approved, active photo: the ones ready to show to brokers. */
-export async function readyLibraryAircraft(db: Db): Promise<Set<string>> {
+export async function readyLibraryAircraft(db: Db, forMedia?: string): Promise<Set<string>> {
   const rows = await db.selectDistinct({ id: mediaAssociations.aircraftId }).from(aircraftMedia)
     .innerJoin(mediaAssociations, and(eq(mediaAssociations.aircraftMediaId, aircraftMedia.id), eq(mediaAssociations.active, true)))
     .innerJoin(aircraft, and(eq(aircraft.id, mediaAssociations.aircraftId), eq(aircraft.active, true)))
-    .where(and(eq(aircraftMedia.tenantId, LIBRARY_TENANT_ID), eq(aircraft.tenantId, LIBRARY_TENANT_ID), eq(aircraftMedia.reviewState, "approved"), eq(aircraftMedia.lifecycleState, "active")));
+    .where(and(forMedia ? inArray(aircraft.id, db.select({ id: mediaAssociations.aircraftId }).from(mediaAssociations)
+      .where(and(eq(mediaAssociations.active, true), eq(mediaAssociations.aircraftMediaId, forMedia)))) : undefined,
+      eq(aircraftMedia.tenantId, LIBRARY_TENANT_ID), eq(aircraft.tenantId, LIBRARY_TENANT_ID), eq(aircraftMedia.reviewState, "approved"), eq(aircraftMedia.lifecycleState, "active")));
   return new Set(rows.map((r) => r.id).filter((id): id is string => !!id));
 }
 

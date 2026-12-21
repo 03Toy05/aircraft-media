@@ -1,6 +1,6 @@
 import { requireOwner } from "@/lib/session";
 import { getDb } from "@/db/client";
-import { getCatalogue, operatorAliasesByName } from "@/domain/catalogue";
+import { getAircraftNames, operatorAliasesByName } from "@/domain/catalogue";
 import { and, eq, inArray } from "drizzle-orm";
 import { aircraftTypes, organisations } from "@/db/schema";
 import { getAircraftCards, getPreferredOperators } from "@/domain/directory";
@@ -36,11 +36,11 @@ export default async function Quote({ searchParams }: { searchParams: SP }) {
   const ownKeys = new Set<string>();
   const copied = await copiedLibraryAircraft(db, actor.tenantId);
   // Library aircraft with photos only: the directory's details-only aircraft are added to a workspace first.
-  const ready = scope ? await readyLibraryAircraft(db) : new Set<string>();
+  const ready = !scope ? new Set<string>() : scope.all ? await readyLibraryAircraft(db) : scope.aircraft;
   // An operator the broker has under the same name is one operator: library aircraft go under the broker's own.
   const ownOrgByName = new Map<string, QuoteOperator>();
   for (const src of sources) {
-    const rows = (await getCatalogue(db, src.tenantId))
+    const rows = (await getAircraftNames(db, src.tenantId, src.library ? [...ready].filter(id => scopeHasAircraft(scope, id) && !copied.has(id)) : undefined))
       .filter((r) => !src.library || (!copied.has(r.aircraftId) && ready.has(r.aircraftId) && scopeHasOperator(scope, r.operatorId) && scopeHasAircraft(scope, r.aircraftId)));
     // Every aircraft's details and photos in a few queries, not several per aircraft.
     const typeIds = [...new Set(rows.map((r) => r.aircraftTypeId))];
@@ -86,7 +86,8 @@ export default async function Quote({ searchParams }: { searchParams: SP }) {
         library: src.library,
       });
     }
-    const orgRows = await db.select().from(organisations).where(and(eq(organisations.tenantId, src.tenantId), eq(organisations.active, true)));
+    const orgRows = await db.select({ id: organisations.id, canonicalName: organisations.canonicalName, region: organisations.region, createdAt: organisations.createdAt })
+      .from(organisations).where(and(src.library ? inArray(organisations.id, [...new Set(mine.flatMap(a => a.operatorId ? [a.operatorId] : []))]) : undefined, eq(organisations.tenantId, src.tenantId), eq(organisations.active, true)));
     for (const o of orgRows) {
       const count = mine.filter((a) => a.operatorId === o.id).length;
       const own = src.library ? ownOrgByName.get(normalizeKey(o.canonicalName)) : undefined;

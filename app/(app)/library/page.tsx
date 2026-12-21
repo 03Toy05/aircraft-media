@@ -1,14 +1,14 @@
 import Link from "next/link";
 import OperatorContacts from "../../_components/OperatorContacts";
-import { and, asc, eq } from "drizzle-orm";
+import { and, inArray, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { aircraft as aircraftTable, aircraftInformationVersions, aircraftRegistrations, organisations } from "@/db/schema";
 import { normalizeRegistration } from "@/domain/constants";
 import { requireOwner } from "@/lib/session";
-import { getCatalogue } from "@/domain/catalogue";
+import { directoryIndex, getCatalogue } from "@/domain/catalogue";
 import { matchesWords, searchWords } from "@/domain/searchMatch";
-import { getAircraftCard, orgAliasesFor } from "@/domain/directory";
-import { getLineup } from "@/domain/media";
+import { getAircraftCards } from "@/domain/directory";
+import { getLineups, type LineupItem } from "@/domain/media";
 import { LIBRARY_TENANT_ID, addingNow, copiedLibraryAircraft, libraryScope, pendingCount, readyLibraryAircraft, scopeHasAircraft, scopeHasOperator } from "@/domain/library";
 import { addFromLibraryAction } from "../../actions";
 import { Flash, one, type SP } from "../../_components/ui";
@@ -48,29 +48,29 @@ export default async function Library({ searchParams }: { searchParams: SP }) {
   const q = (one(sp.q) ?? "").trim().toLowerCase();
   const showAll = one(sp.all) === "1";
   const readySet = await readyLibraryAircraft(db);
-  const [allLib, orgs, waiting, infos, myTails, allOrgs] = await Promise.all([
-    getCatalogue(db, LIBRARY_TENANT_ID),
-    db.select().from(organisations).where(and(eq(organisations.tenantId, LIBRARY_TENANT_ID), eq(organisations.active, true))).orderBy(asc(organisations.canonicalName))
-      // Only the operators the admin opened to this person.
-      .then((list) => list.filter((o) => scopeHasOperator(scope, o.id))),
+  const visibleIds = [...readySet].filter(id => scopeHasAircraft(scope, id));
+  const [rows, directory, waiting, infos, myTails] = await Promise.all([
+    getCatalogue(db, LIBRARY_TENANT_ID, { aircraftIds: visibleIds }),
+    directoryIndex(db, LIBRARY_TENANT_ID),
     isAdmin ? pendingCount(db) : Promise.resolve(0),
     db.select({ aircraftId: aircraftInformationVersions.aircraftId, at: aircraftInformationVersions.createdAt, made: aircraftTable.updatedAt })
       .from(aircraftInformationVersions).innerJoin(aircraftTable, eq(aircraftTable.id, aircraftInformationVersions.aircraftId))
-      .where(and(eq(aircraftTable.tenantId, LIBRARY_TENANT_ID), eq(aircraftInformationVersions.isCurrent, true))),
+      .where(and(eq(aircraftTable.tenantId, LIBRARY_TENANT_ID), eq(aircraftInformationVersions.isCurrent, true), inArray(aircraftTable.id, visibleIds))),
     // Tails already in this workspace (uploaded here, not added from the library) count as in the workspace too.
     db.select({ t: aircraftRegistrations.normalizedRegistration }).from(aircraftRegistrations)
       .innerJoin(aircraftTable, eq(aircraftTable.id, aircraftRegistrations.aircraftId))
       .where(and(eq(aircraftTable.tenantId, session.actor.tenantId), eq(aircraftTable.active, true), eq(aircraftRegistrations.isCurrent, true))),
-    db.select().from(organisations).where(and(eq(organisations.tenantId, LIBRARY_TENANT_ID), eq(organisations.active, true))),
   ]);
-  // The library proper: aircraft with photos, open to this person. The directory: aircraft known only by their
-  // details (e.g. the FAA's US Part 135 fleets), found by searching and open to everyone the library is shared with.
-  const rows = allLib.filter((r) => readySet.has(r.aircraftId) && scopeHasAircraft(scope, r.aircraftId));
-  const dirAll = allLib.filter((r) => !readySet.has(r.aircraftId));
+  const allOrgs = directory.operators;
+  const visibleOps = [...new Set(rows.flatMap(r => r.operatorId && scopeHasOperator(scope, r.operatorId) ? [r.operatorId] : []))];
+  const orgs = visibleOps.length ? await db.select().from(organisations)
+    .where(and(eq(organisations.tenantId, LIBRARY_TENANT_ID), eq(organisations.active, true), inArray(organisations.id, visibleOps)))
+    .orderBy(organisations.canonicalName) : [];
+  const dirAll = directory.names.filter(r => !readySet.has(r.aircraftId));
   const orgName = new Map(allOrgs.map((o) => [o.id, o]));
   // Trading names (kept as the operator's aliases): brokers know most operators by these, so they lead.
   const brands = new Map<string, string[]>();
-  for (const a of await orgAliasesFor(db, LIBRARY_TENANT_ID)) brands.set(a.organisationId, [...(brands.get(a.organisationId) ?? []), a.alias]);
+  for (const a of directory.aliases) brands.set(a.organisationId, [...(brands.get(a.organisationId) ?? []), a.alias]);
   const brandOf = (id: string | null | undefined) => (id ? brands.get(id)?.[0] ?? null : null);
   const namesOf = (id: string | null | undefined, legal: string) => `${legal} ${(id && brands.get(id)?.join(" ")) || ""}`;
   const haveTail = new Set(myTails.map((x) => x.t));
@@ -128,20 +128,19 @@ export default async function Library({ searchParams }: { searchParams: SP }) {
   const dirLetters = [...dirOps.reduce((m, x) => m.set(letterOf(x.shown), [...(m.get(letterOf(x.shown)) ?? []), x]), new Map<string, typeof dirOps>())];
 
   // Details and photos only for what is shown, a few aircraft at a time.
-  const details = new Map<string, { facts: string; photos: Awaited<ReturnType<typeof getLineup>> }>();
+  const details = new Map<string, { facts: string; photos: LineupItem[] }>();
   const queue = shown.flatMap((s) => s.aircraft);
-  const load = async () => {
-    for (let r = queue.shift(); r; r = queue.shift()) {
-      const [c, photos] = await Promise.all([getAircraftCard(db, r.aircraftId), getLineup(db, { aircraftId: r.aircraftId, aircraftTypeId: r.aircraftTypeId })]);
+  const [cards, lineups] = await Promise.all([getAircraftCards(db, queue.map(r => r.aircraftId)), getLineups(db, queue)]);
+  for (const r of queue) {
+      const c = cards.get(r.aircraftId);
+      const photos = lineups.get(r.aircraftId) ?? [];
       const facts = [
         c?.yom != null && `YOM ${c.yom}`, c?.yor != null && `YOR ${c.yor}`, c?.capacity != null && t("{n} seats", { n: c.capacity }),
         c && WIFI[c.wifi] && t(WIFI[c.wifi]!), c?.smoking === "yes" ? t("Smoking") : c?.smoking === "no" ? t("No smoking") : null,
         c?.pets === "yes" ? t("Pets") : c?.pets === "no" ? t("No pets") : null, r.base && t("Base: {base}", { base: r.base }),
       ].filter(Boolean).join(" · ");
       details.set(r.aircraftId, { facts, photos });
-    }
-  };
-  await Promise.all(Array.from({ length: 4 }, load));
+  }
   const ago = (id: string) => {
     const ms = updated.get(id);
     if (!ms) return null;

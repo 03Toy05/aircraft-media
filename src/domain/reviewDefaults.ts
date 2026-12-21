@@ -1,7 +1,7 @@
 import type { Db } from "../db/client";
 import { parseAircraftCard, type ParsedCard } from "./card";
 import { matchCard } from "./chat";
-import type { CatalogueRow } from "./catalogue";
+import type { AircraftName } from "./catalogue";
 
 export interface AssignDefaults {
   parsed: ParsedCard | undefined;
@@ -23,7 +23,7 @@ export interface AssignDefaults {
 export async function assignDefaults(
   db: Db,
   tenantId: string,
-  input: { cardText: string | null; parsed?: ParsedCard; catalogue: CatalogueRow[]; associatedAircraftId: string | null },
+  input: { cardText: string | null; parsed?: ParsedCard; catalogue: AircraftName[]; associatedAircraftId: string | null },
 ): Promise<AssignDefaults> {
   const parsed = input.parsed ?? (input.cardText ? parseAircraftCard(input.cardText) : undefined);
   const m = parsed

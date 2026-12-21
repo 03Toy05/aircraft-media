@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { setup, makeImage } from "./helpers";
-import { getCatalogue } from "../src/domain/catalogue";
+import { directoryIndex, getCatalogue } from "../src/domain/catalogue";
 import { getAircraftCard, getAircraftCards } from "../src/domain/directory";
 import { getLineup, getLineups } from "../src/domain/media";
 import { LIBRARY_TENANT_ID, importLibraryPack, type LibraryPack } from "../src/domain/library";
@@ -23,6 +23,13 @@ describe("Loading many aircraft at once", () => {
     await importLibraryPack(t.db, t.store, t.actor, pack, files);
     const rows = await getCatalogue(t.db, LIBRARY_TENANT_ID);
     expect(rows).toHaveLength(3);
+    const index = await directoryIndex(t.db, LIBRARY_TENANT_ID);
+    expect(index.names).toHaveLength(3);
+    expect(await directoryIndex(t.db, LIBRARY_TENANT_ID)).toBe(index);
+    expect((await directoryIndex(t.db, t.actor.tenantId)).names).toHaveLength(0);
+    expect(await getCatalogue(t.db, LIBRARY_TENANT_ID, { tail: "oeaaa" })).toEqual(rows.filter(r => r.tail === "OE-AAA"));
+    expect(await getCatalogue(t.db, LIBRARY_TENANT_ID, { aircraftIds: [rows[0].aircraftId] })).toEqual([rows[0]]);
+    expect(await getCatalogue(t.db, LIBRARY_TENANT_ID, { aircraftIds: [] })).toEqual([]);
 
     const cards = await getAircraftCards(t.db, [...rows.map((r) => r.aircraftId), rows[0].aircraftId, "00000000-0000-0000-0000-000000000000"]);
     const lineups = await getLineups(t.db, rows.map((r) => ({ aircraftId: r.aircraftId, aircraftTypeId: r.aircraftTypeId })));

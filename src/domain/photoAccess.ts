@@ -22,7 +22,7 @@ export async function photoAllowed(
   if (!row) return false;
   if (row.tenantId === who.actor.tenantId) return true;
   if (row.tenantId === LIBRARY_TENANT_ID) {
-    const scope = await libraryScope(db, who);
+    const scope = await libraryScope(db, who, row.mediaId);
     if (scope?.all) return true;
     if (scope) {
       // A type's general photos belong to no operator: those are fine.

@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { setup, key, makeImage } from "./helpers";
 import { processingProposals, aircraftMedia } from "../src/db/schema";
 import { createAircraft, createAircraftType } from "../src/domain/directory";
-import { retireMedia, keepReupload, reopenMedia, listWaitingGroups, approveMedia, ingestUpload, rejectMedia, setMediaAssociation, updateMediaMetadata } from "../src/domain/media";
+import { waitingPage, retireMedia, keepReupload, reopenMedia, listWaitingGroups, approveMedia, ingestUpload, rejectMedia, setMediaAssociation, updateMediaMetadata } from "../src/domain/media";
 import { bringBackForReview } from "../src/domain/intake";
 
 describe("Sending photos again", () => {
@@ -22,6 +22,12 @@ describe("Sending photos again", () => {
       expect(imported.result.mediaId).not.toBe(manual.result.mediaId);
     }
     const groups = await listWaitingGroups(t.db, t.actor.tenantId);
+    const first = await waitingPage(t.db, t.actor.tenantId, 1, 1);
+    expect((await waitingPage(t.db, t.actor.tenantId, 1, 1, ids[0])).groups[0].photos).toHaveLength(2);
+    expect(first.total).toBe(groups.length);
+    expect(first.photos).toBe(4);
+    expect(first.groups).toEqual(groups.slice(0, 1));
+    expect((await waitingPage(t.db, t.actor.tenantId, 999, 1)).groups).toEqual(groups.slice(-1));
     const group = groups.find(g => g.photos.some(p => p.mediaId === ids[0]))!;
     expect(group.photos.map(p => p.mediaId).sort()).toEqual(ids.sort());
     expect(group.associatedAircraftId).toBeNull();

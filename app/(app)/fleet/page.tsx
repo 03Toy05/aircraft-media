@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { aircraftTypes, organisations } from "@/db/schema";
+import { aircraftInformationVersions as info, aircraftTypes, organisations } from "@/db/schema";
 import { requireOwner } from "@/lib/session";
 import { serverT } from "@/lib/uiLang";
 import Icon from "../../_components/Icon";
@@ -12,10 +12,10 @@ import { LIBRARY_TENANT_ID, libraryScope, readyLibraryAircraft, scopeHasAircraft
 import { orgAliasesFor } from "@/domain/directory";
 import FleetSearch, { type FleetSuggestion } from "../../_components/FleetSearch";
 import RememberFilters from "../../_components/RememberFilters";
-import { getCatalogue, type CatalogueRow } from "@/domain/catalogue";
+import { fleetRows, getAircraftNames, type FleetRow } from "@/domain/catalogue";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL } from "@/domain/constants";
-import { getAircraftCard, resolveAircraftTypes, tidyExistingPlaces } from "@/domain/directory";
-import { getLineup } from "@/domain/media";
+import { resolveAircraftTypes, tidyExistingPlaces } from "@/domain/directory";
+import { getLineups } from "@/domain/media";
 import { STANDARD_AIRCRAFT_TYPES } from "@/domain/standardTypes";
 import {
   addTypeAliasAction, createAircraftAction, createOperatorThenAircraftAction, createOrganisationAction, createTypeAction, loadStandardTypesAction, setOrgRegionAction, setTypeCategoryAction,
@@ -41,7 +41,7 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const ownAliases = await orgAliasesFor(db, actor.tenantId);
   const orgs = orgRows.map((o) => ({ ...o, aliases: ownAliases.filter((a) => a.organisationId === o.id).map((a) => a.alias) }));
   const types = await db.select().from(aircraftTypes).where(eq(aircraftTypes.tenantId, actor.tenantId)).orderBy(asc(aircraftTypes.model));
-  const rows = await getCatalogue(db, actor.tenantId);
+  const rows = await fleetRows(db, actor.tenantId);
   const tq = (one(sp.tq) ?? "").trim();
   const found = tq ? (await resolveAircraftTypes(db, actor.tenantId, tq)).slice(0, 12) : [];
   const tailInUse = (one(sp.error) ?? "").includes("another aircraft");
@@ -49,11 +49,10 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const openAircraft = add === "aircraft" || !!one(sp.tail) || !!one(sp.typeId) || tailInUse;
   const openOperator = add === "operator";
 
-  const details = new Map<string, Awaited<ReturnType<typeof detailFor>>>();
-  async function detailFor(r: CatalogueRow) {
-    return { card: await getAircraftCard(db, r.aircraftId), photos: (await getLineup(db, { aircraftId: r.aircraftId, aircraftTypeId: r.aircraftTypeId })).slice(0, 4) };
-  }
-  for (const r of rows) details.set(r.aircraftId, await detailFor(r));
+  const facts = await db.select({ id: info.aircraftId, yom: info.yom, yor: info.yor, capacity: info.capacity, wifi: info.wifiStatus })
+    .from(info).where(and(eq(info.isCurrent, true), inArray(info.aircraftId, rows.map(r => r.aircraftId))));
+  const cardMap = new Map(facts.map(c => [c.id, c]));
+  const details = new Map<string, { card: ReturnType<typeof cardMap.get>; notes?: string | null; photos: import("@/domain/media").LineupItem[] }>();
 
   const groups = [...AIRCRAFT_CATEGORIES, "none" as const]
     .map((k) => ({
@@ -65,10 +64,10 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
 
   /** One aircraft in two lines (name and tail; its facts) with small photos beside it, so long fleets stay readable. */
   const opName = new Map(orgs.map((o) => [o.id, o.canonicalName]));
-  const AircraftCard = ({ r, showOperator = false }: { r: CatalogueRow; showOperator?: boolean }) => {
+  const AircraftCard = ({ r, showOperator = false }: { r: FleetRow; showOperator?: boolean }) => {
     const d = details.get(r.aircraftId)!;
     const wifi = d.card?.wifi === "yes" ? "WIFI" : d.card?.wifi === "no" ? t("No WIFI") : null;
-    const facts = [d.card?.yom != null && `YOM ${d.card.yom}`, d.card?.yor != null && `YOR ${d.card.yor}`, d.card?.capacity != null && t("{n} seats", { n: d.card.capacity }), wifi, r.base && t("Base: {base}", { base: r.base }), d.card?.notes].filter(Boolean);
+    const facts = [d.card?.yom != null && `YOM ${d.card.yom}`, d.card?.yor != null && `YOR ${d.card.yor}`, d.card?.capacity != null && t("{n} seats", { n: d.card.capacity }), wifi, r.base && t("Base: {base}", { base: r.base }), d.notes].filter(Boolean);
     return (
       <div className="ac-row">
         <div className="ac-row-text">
@@ -94,7 +93,7 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   };
   /** An operator's aircraft: the first few, then the rest folded away behind "Show all". */
   const SHOW_FIRST = 3;
-  const AircraftList = ({ list }: { list: CatalogueRow[] }) => (
+  const AircraftList = ({ list }: { list: FleetRow[] }) => (
     <>
       {list.slice(0, SHOW_FIRST).map((r) => <AircraftCard key={r.aircraftId} r={r} />)}
       {list.length > SHOW_FIRST && (
@@ -111,11 +110,16 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const {
     regions, baseOptions, sort, acSort, q, regionFilter, catFilter, baseFilter, wifiFilter, filtering, groups: shownGroups, unassigned, searchIn,
   } = runFleetQuery(
-    { orgs, rows, types, cards: new Map([...details].map(([id, d]) => [id, d.card])) },
+    { orgs, rows, types, cards: cardMap },
     { q: one(sp.q), in: (["aircraft", "operator"] as const).find((x) => x === one(sp.in)), region: one(sp.region), category: one(sp.category), base: one(sp.base), sort: one(sp.sort) as OperatorSort, acsort: one(sp.acsort) as AcSort, wifi: ["yes", "no", "tbc", "unknown"].includes(wifiParam ?? "") ? (wifiParam as "yes") : undefined },
   );
   const shown = shownGroups.map((g) => g.org);
-  const cardMap = new Map([...details].map(([id, d]) => [id, d.card]));
+  const visible = [...shownGroups.flatMap(g => g.aircraft), ...unassigned];
+  const [lineups, notes] = await Promise.all([getLineups(db, visible),
+    db.select({ id: info.aircraftId, notes: info.notes }).from(info)
+      .where(and(eq(info.isCurrent, true), inArray(info.aircraftId, visible.map(r => r.aircraftId))))]);
+  const notesById = new Map(notes.map(r => [r.id, r.notes]));
+  for (const r of visible) details.set(r.aircraftId, { card: cardMap.get(r.aircraftId), notes: notesById.get(r.aircraftId), photos: (lineups.get(r.aircraftId) ?? []).slice(0, 4) });
 
   // "By operator" (cards) or "All aircraft" (one list across operators, in the chosen order).
   // Searching for an aircraft lists just the aircraft, each with its operator.
@@ -144,10 +148,13 @@ export default async function Fleet({ searchParams }: { searchParams: SP }) {
   const scope = await libraryScope(db, session);
   if (scope) {
     // Library aircraft with photos only; the directory's details-only aircraft are found on the Library page.
-    const ready = await readyLibraryAircraft(db);
-    const libRows = (await getCatalogue(db, LIBRARY_TENANT_ID)).filter((r) => ready.has(r.aircraftId) && scopeHasAircraft(scope, r.aircraftId) && (scope.all || scopeHasOperator(scope, r.operatorId)));
-    const libOrgs = (await db.select().from(organisations).where(and(eq(organisations.tenantId, LIBRARY_TENANT_ID), eq(organisations.active, true)))).filter((o) => scopeHasOperator(scope, o.id));
-    const libAliases = await orgAliasesFor(db, LIBRARY_TENANT_ID);
+    const ready = scope.all ? await readyLibraryAircraft(db) : scope.aircraft;
+    const libRows = (await getAircraftNames(db, LIBRARY_TENANT_ID, [...ready].filter(id => scopeHasAircraft(scope, id)))).filter((r) => ready.has(r.aircraftId) && scopeHasAircraft(scope, r.aircraftId) && (scope.all || scopeHasOperator(scope, r.operatorId)));
+    const opIds = new Set(libRows.map(r => r.operatorId));
+    const libOrgs = (await db.select({ id: organisations.id, canonicalName: organisations.canonicalName, region: organisations.region, base: organisations.base })
+      .from(organisations).where(and(eq(organisations.tenantId, LIBRARY_TENANT_ID), eq(organisations.active, true),
+        inArray(organisations.id, [...opIds].filter((id): id is string => !!id))))).filter(o => scopeHasOperator(scope, o.id));
+    const libAliases = await orgAliasesFor(db, LIBRARY_TENANT_ID, libOrgs.map(o => o.id));
     const aliasOf = (id: string | null) => libAliases.filter((a) => a.organisationId === id).map((a) => a.alias).join(" ");
     const libLink = (text: string) => `/library?q=${encodeURIComponent(text)}`;
     // Your own operator with no aircraft, when the library has one of the same name, would only be a confusing

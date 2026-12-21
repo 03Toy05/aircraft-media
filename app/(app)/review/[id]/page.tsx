@@ -7,7 +7,7 @@ import { actionExecutions, users, aircraftTypes, organisations } from "@/db/sche
 import { requireOwner } from "@/lib/session";
 import { findUploadSiblings, getMediaDetail } from "@/domain/media";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL, CLASSIFICATIONS, CLASSIFICATION_LABEL, guessClassificationFromFilename } from "@/domain/constants";
-import { getCatalogue } from "@/domain/catalogue";
+import { getAircraftNames } from "@/domain/catalogue";
 import { parseAircraftCard, type ParsedCard } from "@/domain/card";
 import { matchCard } from "@/domain/chat";
 import {
@@ -61,7 +61,7 @@ export default async function ReviewWorkspace({ params, searchParams }: { params
   const mainView = suggestedClass ?? media.primaryClassification;
   const autoReason = (evidence?.metadata as { autoViewReason?: string } | undefined)?.autoViewReason ?? (suggestedClass ? t("from the file name") : null);
   const allOrgs = await db.select().from(organisations).where(eq(organisations.tenantId, actor.tenantId)).orderBy(asc(organisations.canonicalName));
-  const catalogueRows = await getCatalogue(db, actor.tenantId);
+  const catalogueRows = await getAircraftNames(db, actor.tenantId);
   const aircraftOptions = catalogueRows.map((r) => ({ id: r.aircraftId, label: `${r.tail ?? t("no tail yet")} — ${r.aircraft}` }));
   const operatorDefault = opMatches.length === 1 ? opMatches[0].id : opMatches.length === 0 && operatorText ? "new" : "";
   const typeDefault = typeMatches.length === 1 ? typeMatches[0].id : "";
