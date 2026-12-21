@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { photoAllowed } from "../src/domain/photoAccess";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { setup, key } from "./helpers";
@@ -18,6 +19,7 @@ async function approvedPhoto(t: Awaited<ReturnType<typeof setup>>, lib: Actor, a
   await updateMediaMetadata(t.db, lib, key(), { mediaId: up.mediaId, expectedVersion: await v(), classification: "exterior" });
   await setMediaAssociation(t.db, lib, key(), { mediaId: up.mediaId, expectedVersion: await v(), status: "actual_aircraft", aircraftId });
   await approveMedia(t.db, lib, { mediaId: up.mediaId, contentVersionId: up.contentVersionId, expectedVersion: await v() });
+  return up.contentVersionId;
 }
 
 describe("Sign-in by emailed link", () => {
@@ -66,8 +68,8 @@ describe("Library operators per person", () => {
     const acB = (await createAircraft(t.db, lib, key(), { aircraftTypeId: type, operatorId: opB, registration: "B-BBB" })).result.aircraftId;
     const opC = (await createOrganisation(t.db, lib, key(), { name: "Charlie Charter" })).result.organisationId;
     const acC = (await createAircraft(t.db, lib, key(), { aircraftTypeId: type, operatorId: opC, registration: "B-CCC" })).result.aircraftId;
-    await approvedPhoto(t, lib, acA, 1);
-    await approvedPhoto(t, lib, acB, 2); // B-CCC has no approved photo yet: only the admin sees it
+    const photoA = await approvedPhoto(t, lib, acA, 1);
+    const photoB = await approvedPhoto(t, lib, acB, 2); // B-CCC has no approved photo yet: only the admin sees it
     const own = (await createAircraft(t.db, t.actor, key(), { aircraftTypeId: (await createAircraftType(t.db, t.actor, key(), { manufacturer: "Gulfstream", model: "G650ER", category: "ultra_long_range_jet" })).result.aircraftTypeId, registration: "B-OWN" })).result.aircraftId;
 
     const [u] = await t.db.insert(users).values({ tenantId: randomUUID(), email: "broker@example.test", displayName: "Broker" }).returning({ id: users.id });
@@ -82,6 +84,9 @@ describe("Library operators per person", () => {
     expect(await withinLibraryScope(t.db, open, [own, acA, acC])).toEqual([own, acA]);
 
     await setLibraryOperators(t.db, u.id, [opA]);
+    const viewer = { ...who, actor: { ...who.actor, tenantId: randomUUID() } };
+    expect(await photoAllowed(t.db, viewer, photoA)).toBe(true);
+    expect(await photoAllowed(t.db, viewer, photoB)).toBe(false);
     const scope = await libraryScope(t.db, who);
     expect(scopeHasOperator(scope, opA)).toBe(true);
     expect(scopeHasOperator(scope, opB)).toBe(false);
@@ -93,6 +98,7 @@ describe("Library operators per person", () => {
     await setLibraryOperators(t.db, u.id, [opA, opC]);
     expect(scopeHasAircraft(await libraryScope(t.db, who), acC)).toBe(false); // chosen, but not ready yet
     await setLibraryOperators(t.db, u.id, []);
+    expect(await photoAllowed(t.db, viewer, photoA)).toBe(false);
     expect(scopeHasAircraft(await libraryScope(t.db, who), acA)).toBe(false);
     // The admin always sees everything.
     expect(await libraryScope(t.db, { isAdmin: true, actor: { id: u.id } })).toEqual({ all: true });

@@ -6,8 +6,8 @@ import { getDb } from "@/db/client";
 import { aircraftMedia, aircraftTypes, organisations } from "@/db/schema";
 import { requireOwner } from "@/lib/session";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL, CLASSIFICATION_LABEL } from "@/domain/constants";
-import { listWaitingGroups } from "@/domain/media";
-import { getCatalogue } from "@/domain/catalogue";
+import { waitingPage } from "@/domain/media";
+import { getAircraftNames } from "@/domain/catalogue";
 import { assignDefaults } from "@/domain/reviewDefaults";
 import { Flash, one, type SP } from "../../_components/ui";
 import ReviewSheet, { type SheetGroup } from "../../_components/ReviewSheet";
@@ -22,10 +22,10 @@ export default async function ReviewQueue({ searchParams }: { searchParams: SP }
   const t = await serverT();
   const { actor, readOnly } = await requireOwner();
   const db = await getDb();
-  const allGroups = await listWaitingGroups(db, actor.tenantId);
-  const page = Math.min(Math.ceil(allGroups.length / PAGE) || 1, Math.max(1, Math.floor(Number(one(sp.page))) || 1));
-  const groups = allGroups.slice((page - 1) * PAGE, page * PAGE);
-  const requests = await db.select({ request: processingProposals, photo: aircraftMedia, assignment: mediaAssociations, filename: sourceEvidence.originalFilename })
+  const { groups, total, page, photos: waitingPhotos } = await waitingPage(db, actor.tenantId, Number(one(sp.page)), PAGE);
+  const requests = await db.select({ request: { id: processingProposals.id, proposal: processingProposals.proposal },
+    photo: { id: aircraftMedia.id, version: aircraftMedia.version, currentContentVersionId: aircraftMedia.currentContentVersionId, primaryClassification: aircraftMedia.primaryClassification },
+    assignment: { aircraftId: mediaAssociations.aircraftId, aircraftTypeId: mediaAssociations.aircraftTypeId }, filename: sourceEvidence.originalFilename })
     .from(processingProposals)
     .innerJoin(aircraftMedia, eq(aircraftMedia.id, processingProposals.aircraftMediaId))
     .leftJoin(sourceEvidence, eq(sourceEvidence.id, aircraftMedia.createdSourceEvidenceId))
@@ -36,9 +36,9 @@ export default async function ReviewQueue({ searchParams }: { searchParams: SP }
     .orderBy(desc(processingProposals.createdAt));
   const duplicates = [...new Map(requests.filter(r => r.request.proposal.version === r.photo.version)
     .reverse().map(r => [r.photo.id, r])).values()].reverse();
-  const catalogue = await getCatalogue(db, actor.tenantId);
-  const orgs = await db.select().from(organisations).where(and(eq(organisations.tenantId, actor.tenantId), eq(organisations.active, true))).orderBy(asc(organisations.canonicalName));
-  const types = await db.select().from(aircraftTypes).where(and(eq(aircraftTypes.tenantId, actor.tenantId), eq(aircraftTypes.active, true))).orderBy(asc(aircraftTypes.model));
+  const catalogue = await getAircraftNames(db, actor.tenantId, groups.length ? undefined : duplicates.flatMap(r => r.assignment?.aircraftId ? [r.assignment.aircraftId] : []));
+  const orgs = !groups.length ? [] : await db.select({ id: organisations.id, canonicalName: organisations.canonicalName }).from(organisations).where(and(eq(organisations.tenantId, actor.tenantId), eq(organisations.active, true))).orderBy(asc(organisations.canonicalName));
+  const types = !groups.length && !duplicates.length ? [] : await db.select({ id: aircraftTypes.id, manufacturer: aircraftTypes.manufacturer, model: aircraftTypes.model, category: aircraftTypes.category }).from(aircraftTypes).where(and(eq(aircraftTypes.tenantId, actor.tenantId), eq(aircraftTypes.active, true))).orderBy(asc(aircraftTypes.model));
   const typeLabel = new Map(types.map((ty) => [ty.id, `${ty.manufacturer} ${ty.model}`]));
   const typeGroups = [...AIRCRAFT_CATEGORIES, "none" as const]
     .map((k) => ({
@@ -70,11 +70,11 @@ export default async function ReviewQueue({ searchParams }: { searchParams: SP }
   }
 
   const others = await db
-    .select()
+    .select({ id: aircraftMedia.id, reviewState: aircraftMedia.reviewState, currentContentVersionId: aircraftMedia.currentContentVersionId, primaryClassification: aircraftMedia.primaryClassification })
     .from(aircraftMedia)
     .where(and(eq(aircraftMedia.tenantId, actor.tenantId), inArray(aircraftMedia.reviewState, ["rejected", "failed", "partially_processed", "processing"])))
     .orderBy(desc(aircraftMedia.createdAt));
-  const waitingPhotos = allGroups.reduce((n, g) => n + g.photos.length, 0);
+
 
   return (
     <>
@@ -104,18 +104,18 @@ export default async function ReviewQueue({ searchParams }: { searchParams: SP }
           </article>;
         })}
       </section>}
-      {allGroups.length === 0 ? duplicates.length ? null : (
+      {total === 0 ? duplicates.length ? null : (
         <div className="card muted">{t("Nothing waiting for review.")} <Link href="/intake">{t("Upload photos")}</Link></div>
       ) : (
         <>
           <p className="muted small">
-            {allGroups.length === 1
+            {total === 1
               ? t("{text}, in {n} set sent together.", { n: 1, text: waitingPhotos === 1 ? t("{n} photo waiting", { n: 1 }) : t("{n} photos waiting", { n: waitingPhotos }) })
-              : t("{text}, in {n} sets sent together.", { n: allGroups.length, text: waitingPhotos === 1 ? t("{n} photo waiting", { n: 1 }) : t("{n} photos waiting", { n: waitingPhotos }) })}
+              : t("{text}, in {n} sets sent together.", { n: total, text: waitingPhotos === 1 ? t("{n} photo waiting", { n: 1 }) : t("{n} photos waiting", { n: waitingPhotos }) })}
             {" "}{t("Fill in each set and press its Save button; you stay on this page.")}
             {page > 1 && <Link href={`/review?page=${page - 1}`}> ← {t("Newer")}</Link>}
-            {allGroups.length > PAGE && <span> {page} / {Math.ceil(allGroups.length / PAGE)} </span>}
-            {page * PAGE < allGroups.length && <Link href={`/review?page=${page + 1}`}>{t("Older")} →</Link>}
+            {total > PAGE && <span> {page} / {Math.ceil(total / PAGE)} </span>}
+            {page * PAGE < total && <Link href={`/review?page=${page + 1}`}>{t("Older")} →</Link>}
           </p>
           <ReviewSheet
             groups={sheet}

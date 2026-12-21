@@ -1,5 +1,5 @@
 import { matchesWords, searchWords } from "./searchMatch";
-import type { CatalogueRow } from "./catalogue";
+import type { FleetRow } from "./catalogue";
 import { AIRCRAFT_CATEGORIES, AIRCRAFT_CATEGORY_LABEL, normalizeKey, type AircraftCategory, type WifiStatus } from "./constants";
 
 /**
@@ -36,19 +36,19 @@ export interface FleetQuery {
 
 export interface FleetData {
   orgs: { id: string; canonicalName: string; region: string | null; base?: string | null; /** Other names ("VJ"). */ aliases?: string[] }[];
-  rows: CatalogueRow[];
+  rows: FleetRow[];
   types: { id: string; category: string | null }[];
   cards: Map<string, { yom: number | null; yor: number | null; capacity: number | null; wifi: WifiStatus } | null | undefined>;
 }
 
-const basesOf = (r: CatalogueRow) => (r.base ? r.base.split(/\s*\/\s*/) : []);
+const basesOf = (r: FleetRow) => (r.base ? r.base.split(/\s*\/\s*/) : []);
 const WIFI_RANK: Record<string, number> = { yes: 0, tbc: 1, unknown: 2, no: 3 };
 
 /** Orders aircraft by YOM, YOR, seats, WIFI or type. Aircraft with no value for the field always go last. */
-export function sortAircraft(list: CatalogueRow[], acSort: AcSort, cards: FleetData["cards"]): CatalogueRow[] {
+export function sortAircraft(list: FleetRow[], acSort: AcSort, cards: FleetData["cards"]): FleetRow[] {
   const out = [...list];
-  const card = (r: CatalogueRow) => cards.get(r.aircraftId);
-  const by = (value: (r: CatalogueRow) => number | null | undefined, desc: boolean) =>
+  const card = (r: FleetRow) => cards.get(r.aircraftId);
+  const by = (value: (r: FleetRow) => number | null | undefined, desc: boolean) =>
     out.sort((a, b) => {
       const x = value(a), y = value(b);
       if (x == null && y == null) return 0;
@@ -82,14 +82,14 @@ export function runFleetQuery(data: FleetData, query: FleetQuery) {
   const regions = [...new Set(orgs.map((o) => o.region).filter((r): r is string => !!r))].sort((a, b) => a.localeCompare(b));
   const baseOptions = [...new Set(rows.flatMap(basesOf))].sort((a, b) => (a === "Floating" ? 1 : b === "Floating" ? -1 : a.localeCompare(b)));
 
-  const catOf = (r: CatalogueRow) => types.find((t) => t.id === r.aircraftTypeId)?.category ?? "";
-  const card = (r: CatalogueRow) => cards.get(r.aircraftId);
-  const aircraftMatch = (r: CatalogueRow) =>
+  const catOf = (r: FleetRow) => types.find((t) => t.id === r.aircraftTypeId)?.category ?? "";
+  const card = (r: FleetRow) => cards.get(r.aircraftId);
+  const aircraftMatch = (r: FleetRow) =>
     (!catFilter || catOf(r) === catFilter) &&
     (!baseFilter || (baseFilter === "__none" ? !r.base : basesOf(r).includes(baseFilter))) &&
     (!wifiFilter || (card(r)?.wifi ?? "unknown") === wifiFilter);
 
-  const acRows = (list: CatalogueRow[]) => sortAircraft(list.filter(aircraftMatch), acSort, cards);
+  const acRows = (list: FleetRow[]) => sortAircraft(list.filter(aircraftMatch), acSort, cards);
 
   const countOf = (id: string) => rows.filter((r) => r.operatorId === id).length;
   // Search: an operator found by its name (or other names, or region) shows its whole fleet; otherwise only the
@@ -97,7 +97,7 @@ export function runFleetQuery(data: FleetData, query: FleetQuery) {
   const orgById = new Map(orgs.map((o) => [o.id, o]));
   const opText = (o: FleetData["orgs"][number]) => `${o.canonicalName} ${(o.aliases ?? []).join(" ")} ${o.region ?? ""}`;
   const opHit = (o: FleetData["orgs"][number]) => !words.length || (searchIn !== "aircraft" && matchesWords(opText(o), words));
-  const acHit = (r: CatalogueRow) => {
+  const acHit = (r: FleetRow) => {
     if (!words.length) return true;
     if (searchIn === "operator") return false;
     const o = r.operatorId ? orgById.get(r.operatorId) : undefined;

@@ -755,8 +755,8 @@ export function addManagementCompany(db: Db, actor: Actor, key: string, input: {
 // ---------------------------------------------------------------- reads: card + resolution
 
 /** Aliases of this workspace's organisations only. */
-export async function orgAliasesFor(db: Q, tenantId: string) {
-  return (await db.select({ a: organisationAliases }).from(organisationAliases).innerJoin(organisations, eq(organisations.id, organisationAliases.organisationId)).where(eq(organisations.tenantId, tenantId))).map((r) => r.a);
+export async function orgAliasesFor(db: Q, tenantId: string, ids?: string[]) {
+  return (await db.select({ a: organisationAliases }).from(organisationAliases).innerJoin(organisations, eq(organisations.id, organisationAliases.organisationId)).where(and(eq(organisations.tenantId, tenantId), ids ? inArray(organisations.id, ids) : undefined))).map((r) => r.a);
 }
 
 /** Aliases of this workspace's aircraft types only. */
@@ -795,14 +795,14 @@ export async function getAircraftCards(db: Q, aircraftIds: string[]): Promise<Ma
   const out = new Map<string, AircraftCard>();
   const ids = [...new Set(aircraftIds)];
   if (!ids.length) return out;
-  const acs = await db.select().from(aircraft).where(inArray(aircraft.id, ids));
+  const acs = await db.select({ id: aircraft.id, aircraftTypeId: aircraft.aircraftTypeId }).from(aircraft).where(inArray(aircraft.id, ids));
   if (!acs.length) return out;
   const typeIds = [...new Set(acs.map((a) => a.aircraftTypeId))];
   const [types, regs, infos, bases, ops] = await Promise.all([
-    db.select().from(aircraftTypes).where(inArray(aircraftTypes.id, typeIds)),
-    db.select().from(aircraftRegistrations).where(and(inArray(aircraftRegistrations.aircraftId, ids), eq(aircraftRegistrations.isCurrent, true))),
+    db.select({ id: aircraftTypes.id, manufacturer: aircraftTypes.manufacturer, model: aircraftTypes.model }).from(aircraftTypes).where(inArray(aircraftTypes.id, typeIds)),
+    db.select({ aircraftId: aircraftRegistrations.aircraftId, registration: aircraftRegistrations.registration }).from(aircraftRegistrations).where(and(inArray(aircraftRegistrations.aircraftId, ids), eq(aircraftRegistrations.isCurrent, true))),
     db.select().from(aircraftInformationVersions).where(and(inArray(aircraftInformationVersions.aircraftId, ids), eq(aircraftInformationVersions.isCurrent, true))),
-    db.select().from(aircraftBases).where(and(inArray(aircraftBases.aircraftId, ids), eq(aircraftBases.active, true))).orderBy(asc(aircraftBases.displayOrder)),
+    db.select({ aircraftId: aircraftBases.aircraftId, mode: aircraftBases.mode, location: aircraftBases.location }).from(aircraftBases).where(and(inArray(aircraftBases.aircraftId, ids), eq(aircraftBases.active, true))).orderBy(asc(aircraftBases.displayOrder)),
     db
       .select({ aircraftId: organisationAircraftRelationships.aircraftId, name: organisations.canonicalName })
       .from(organisationAircraftRelationships)

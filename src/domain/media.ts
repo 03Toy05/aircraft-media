@@ -674,11 +674,7 @@ export interface LineupItem {
 /** Contextual lineup: approved, active, non-restricted media with display labels per classification. */
 export async function getLineup(db: Q, opts: { aircraftId: string; aircraftTypeId: string }): Promise<LineupItem[]> {
   const rows = await db
-    .select({
-      m: aircraftMedia,
-      a: mediaAssociations,
-      cv: mediaContentVersions,
-    })
+    .select(lineupFields)
     .from(aircraftMedia)
     .innerJoin(mediaAssociations, and(eq(mediaAssociations.aircraftMediaId, aircraftMedia.id), eq(mediaAssociations.active, true)))
     .innerJoin(mediaContentVersions, eq(mediaContentVersions.id, aircraftMedia.currentContentVersionId))
@@ -695,7 +691,12 @@ export async function getLineup(db: Q, opts: { aircraftId: string; aircraftTypeI
   return lineupFrom(rows, opts);
 }
 
-type LineupRow = { m: typeof aircraftMedia.$inferSelect; a: typeof mediaAssociations.$inferSelect; cv: typeof mediaContentVersions.$inferSelect };
+const lineupFields = {
+  m: { id: aircraftMedia.id, primaryClassification: aircraftMedia.primaryClassification, createdAt: aircraftMedia.createdAt, rightsStatus: aircraftMedia.rightsStatus, tenantId: aircraftMedia.tenantId },
+  a: { aircraftId: mediaAssociations.aircraftId, aircraftTypeId: mediaAssociations.aircraftTypeId, associationStatus: mediaAssociations.associationStatus },
+  cv: { id: mediaContentVersions.id, unavailableAt: mediaContentVersions.unavailableAt, mimeType: mediaContentVersions.mimeType },
+};
+type LineupRow = { m: Pick<typeof aircraftMedia.$inferSelect, keyof typeof lineupFields.m>; a: Pick<typeof mediaAssociations.$inferSelect, keyof typeof lineupFields.a>; cv: Pick<typeof mediaContentVersions.$inferSelect, keyof typeof lineupFields.cv> };
 
 /**
  * Many aircraft's lineups at once (pages like Quote list every aircraft): one query for all their photos, then each
@@ -709,7 +710,7 @@ export async function getLineups(db: Q, list: { aircraftId: string; aircraftType
   const tenantOfType = new Map(types.map((t) => [t.id, t.tenantId]));
   const tenants = [...new Set(types.map((t) => t.tenantId))];
   const rows: LineupRow[] = tenants.length ? await db
-    .select({ m: aircraftMedia, a: mediaAssociations, cv: mediaContentVersions })
+    .select(lineupFields)
     .from(aircraftMedia)
     .innerJoin(mediaAssociations, and(eq(mediaAssociations.aircraftMediaId, aircraftMedia.id), eq(mediaAssociations.active, true)))
     .innerJoin(mediaContentVersions, eq(mediaContentVersions.id, aircraftMedia.currentContentVersionId))
@@ -785,14 +786,51 @@ export interface WaitingGroup {
  * or the same card text from the same person. A group carries one source evidence, so it is assigned in one go.
  * Newest group first.
  */
-export async function listWaitingGroups(db: Q, tenantId: string): Promise<WaitingGroup[]> {
+export async function waitingPage(db: Q, tenantId: string, requested: number, size = 12, containing?: string) {
+  // Build connected components of batch/PDF/card keys, not a cross product of photos.
+  // A batch can contain multiple cards, and a card can connect otherwise distinct batches.
+  const page = Math.min(10000000, Math.max(1, Math.floor(requested) || 1));
+  const query = sql`with recursive pending as (
+    select m.id, m.created_at,
+      array_remove(array[
+        'b:' || nullif(coalesce(e.metadata->>'batchId', p.metadata->>'batchId'), ''),
+        'p:' || e.parent_evidence_id::text,
+        't:' || coalesce(e.sender_id,'null') || ':' || nullif(regexp_replace(e.original_text,'^\\s+|\\s+$','','g'),''),
+        case when e.parent_evidence_id is null and coalesce(e.metadata->>'batchId','')=''
+          and coalesce(btrim(e.original_text, E' \\t\\r\\n'),'')='' then 'i:' || m.id::text end
+      ],null) as keys
+    from aircraft_media m join source_evidence e on m.created_source_evidence_id=e.id and e.tenant_id=m.tenant_id
+    left join source_evidence p on p.id=e.parent_evidence_id and p.tenant_id=m.tenant_id
+    where m.tenant_id=${tenantId} and m.review_state='needs_review' and m.lifecycle_state='active'
+  ), edges as (
+    select distinct a.k as a,b.k as b from pending cross join lateral unnest(keys) a(k) cross join lateral unnest(keys) b(k)
+  ), reach(a,b) as (
+    select a,b from edges union select r.a,e.b from reach r join edges e on e.a=r.b
+  ), roots as (select a,min(b) as root from reach group by a),
+  sets as (
+    select array_agg(id) as ids, row_number() over(order by max(created_at) desc,root) as n,
+      count(*) over() as total, sum(count(*)) over() as photos
+    from pending join roots on roots.a=keys[1] group by root
+  )
+  select array_to_json(ids) as ids,total::int as total,photos::int as photos from sets
+    where ${containing ? sql`${containing}::uuid = any(ids)` : sql`(n-1)/${size}=least(${page-1}, (total-1)/${size})`} order by n`;
+  const result = await db.execute(query) as unknown as { rows: { ids: string[]; total: number; photos: number }[] };
+  const total = result.rows[0]?.total ?? 0;
+  const ids = result.rows.flatMap(r => r.ids);
+  return { total, page: Math.min(page, Math.ceil(total / size) || 1), photos: result.rows[0]?.photos ?? 0,
+    groups: ids.length ? await listWaitingGroups(db, tenantId, ids) : [] };
+}
+
+export async function listWaitingGroups(db: Q, tenantId: string, only?: string[]): Promise<WaitingGroup[]> {
   const rows = await db
-    .select({ m: aircraftMedia, ev: sourceEvidence, a: mediaAssociations })
+    .select({ m: { id: aircraftMedia.id, createdAt: aircraftMedia.createdAt, currentContentVersionId: aircraftMedia.currentContentVersionId, primaryClassification: aircraftMedia.primaryClassification },
+      ev: { parentEvidenceId: sourceEvidence.parentEvidenceId, metadata: sourceEvidence.metadata, originalFilename: sourceEvidence.originalFilename, senderId: sourceEvidence.senderId, originalText: sourceEvidence.originalText },
+      a: { aircraftId: mediaAssociations.aircraftId } })
     .from(aircraftMedia)
     .innerJoin(sourceEvidence, eq(sourceEvidence.id, aircraftMedia.createdSourceEvidenceId))
     .leftJoin(mediaAssociations, and(eq(mediaAssociations.aircraftMediaId, aircraftMedia.id), eq(mediaAssociations.active, true)))
-    .where(and(eq(aircraftMedia.tenantId, tenantId), eq(aircraftMedia.reviewState, "needs_review"), eq(aircraftMedia.lifecycleState, "active")))
-    .orderBy(asc(aircraftMedia.createdAt));
+    .where(and(only ? inArray(aircraftMedia.id, only) : undefined, eq(sourceEvidence.tenantId, tenantId), eq(aircraftMedia.tenantId, tenantId), eq(aircraftMedia.reviewState, "needs_review"), eq(aircraftMedia.lifecycleState, "active")))
+    .orderBy(asc(aircraftMedia.createdAt), asc(aircraftMedia.id));
   // A PDF's photos point at the PDF's evidence, which carries the batch id and the card text.
   const parents = new Map<string, { batchId: string | null; text: string | null; label: string | null }>();
   for (const r of rows) {
@@ -843,6 +881,6 @@ export async function listWaitingGroups(db: Q, tenantId: string): Promise<Waitin
 
 /** Other photos still waiting in Review that came with this one (see listWaitingGroups). */
 export async function findUploadSiblings(db: Q, tenantId: string, mediaId: string): Promise<SiblingPhoto[]> {
-  const g = (await listWaitingGroups(db, tenantId)).find((x) => x.photos.some((p) => p.mediaId === mediaId));
+  const g = (await waitingPage(db, tenantId, 1, 1, mediaId)).groups.find((x) => x.photos.some((p) => p.mediaId === mediaId));
   return (g?.photos ?? []).filter((p) => p.mediaId !== mediaId).map(({ receivedAt: _r, ...p }) => p);
 }

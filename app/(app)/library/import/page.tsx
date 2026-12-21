@@ -26,7 +26,7 @@ function JobCard({ job, t }: { job: ImportJob; t: Awaited<ReturnType<typeof serv
         </>
       ) : (
         <>
-          <AutoRefresh every={3000} />
+          <AutoRefresh jobId={job.id} initial={job.done} />
           <p style={{ margin: "0 0 6px" }}>
             {t("{done} of {total} aircraft done ({pct}%)", { done: job.done, total: job.total, pct })}
           </p>

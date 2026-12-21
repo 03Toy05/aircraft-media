@@ -9,7 +9,8 @@ import { getDriveClient, getFileStore } from "@/storage";
 import { importDriveFolder, type DriveImportSummary } from "@/domain/driveImport";
 import { bringBackForReview, ingestPdf } from "@/domain/intake";
 import { cookies, headers } from "next/headers";
-import { VIEW_AS_COOKIE, requireAdmin, requireUser, requireWriter } from "@/lib/session";
+import { getImportJob } from "@/domain/importJobs";
+import { VIEW_AS_COOKIE, requireOwner, requireAdmin, requireUser, requireWriter } from "@/lib/session";
 import * as accounts from "@/domain/accounts";
 import { exportAfterResponse, runExport } from "@/lib/cbosExportRunner";
 import { DomainError } from "@/domain/errors";
@@ -1101,4 +1102,16 @@ export async function saveBrandAction(fd: FormData) {
     back("error", (await serverT()).error(e));
   }
   back("ok", (await serverT())("Branding saved. Your PDFs and client links now use it."));
+}
+
+// Return a progress token only. No workspace data or job details are sent to the poller.
+export async function progressToken(jobId?: string): Promise<string> {
+  if (jobId) {
+    await requireAdmin();
+    const job = getImportJob(jobId);
+    return !job || job.finishedAt ? "done" : String(job.done);
+  }
+  const { actor } = await requireOwner();
+  const count = library.addingNow(actor.tenantId).size;
+  return count ? String(count) : "done";
 }

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, like, or, sql } from "drizzle-orm";
 import {
   aircraft,
   aircraftBases,
@@ -62,6 +62,7 @@ export interface CatalogueFilters {
   status?: AvailabilityStatus;
   /** free-text search over operator (incl. aliases), type (incl. aliases), tail and base */
   q?: string;
+  aircraftIds?: string[];
 }
 
 /**
@@ -70,20 +71,29 @@ export interface CatalogueFilters {
  * + content not flagged unavailable.
  */
 export async function getCatalogue(db: Db, tenantId: string, filters: CatalogueFilters = {}): Promise<CatalogueRow[]> {
+  const rel = organisationAircraftRelationships;
+  const selected = filters.aircraftIds || filters.operatorId || filters.aircraftTypeId || filters.tail;
   const acs = await db
-    .select({ a: aircraft, t: aircraftTypes })
+    .select({ a: { id: aircraft.id }, t: { id: aircraftTypes.id, manufacturer: aircraftTypes.manufacturer, model: aircraftTypes.model } })
     .from(aircraft)
     .innerJoin(aircraftTypes, eq(aircraftTypes.id, aircraft.aircraftTypeId))
-    .where(and(eq(aircraft.tenantId, tenantId), eq(aircraft.active, true)));
-
-  // Child tables have no tenant column: reach them through this workspace's aircraft.
-  const regs = (await db.select({ r: aircraftRegistrations }).from(aircraftRegistrations).innerJoin(aircraft, eq(aircraft.id, aircraftRegistrations.aircraftId)).where(and(eq(aircraft.tenantId, tenantId), eq(aircraftRegistrations.isCurrent, true)))).map((x) => x.r);
-  const bases = (await db.select({ b: aircraftBases }).from(aircraftBases).innerJoin(aircraft, eq(aircraft.id, aircraftBases.aircraftId)).where(and(eq(aircraft.tenantId, tenantId), eq(aircraftBases.active, true)))).map((x) => x.b);
-  const ops = await db
-    .select({ aircraftId: organisationAircraftRelationships.aircraftId, orgId: organisations.id, name: organisations.canonicalName })
-    .from(organisationAircraftRelationships)
-    .innerJoin(organisations, eq(organisations.id, organisationAircraftRelationships.organisationId))
-    .where(and(eq(organisations.tenantId, tenantId), eq(organisationAircraftRelationships.role, "operator"), eq(organisationAircraftRelationships.active, true)));
+    .where(and(eq(aircraft.tenantId, tenantId), eq(aircraft.active, true),
+      filters.aircraftIds ? inArray(aircraft.id, filters.aircraftIds) : undefined,
+      filters.aircraftTypeId ? eq(aircraft.aircraftTypeId, filters.aircraftTypeId) : undefined,
+      filters.operatorId ? inArray(aircraft.id, db.select({ id: rel.aircraftId }).from(rel)
+        .where(and(eq(rel.organisationId, filters.operatorId), eq(rel.role, "operator"), eq(rel.active, true)))) : undefined,
+      filters.tail ? inArray(aircraft.id, db.select({ id: aircraftRegistrations.aircraftId }).from(aircraftRegistrations)
+        .where(and(eq(aircraftRegistrations.isCurrent, true), like(aircraftRegistrations.normalizedRegistration, `%${normalizeRegistration(filters.tail)}%`)))) : undefined));
+  if (!acs.length) return [];
+  const ids = acs.map(x => x.a.id);
+  const types = [...new Set(acs.map(x => x.t.id))];
+  const regs = await db.select({ aircraftId: aircraftRegistrations.aircraftId, registration: aircraftRegistrations.registration })
+    .from(aircraftRegistrations).where(and(inArray(aircraftRegistrations.aircraftId, ids), eq(aircraftRegistrations.isCurrent, true)));
+  const bases = await db.select({ aircraftId: aircraftBases.aircraftId, mode: aircraftBases.mode, location: aircraftBases.location, displayOrder: aircraftBases.displayOrder })
+    .from(aircraftBases).where(and(inArray(aircraftBases.aircraftId, ids), eq(aircraftBases.active, true)));
+  const ops = await db.select({ aircraftId: rel.aircraftId, orgId: organisations.id, name: organisations.canonicalName })
+    .from(rel).innerJoin(organisations, eq(organisations.id, rel.organisationId))
+    .where(and(eq(organisations.tenantId, tenantId), eq(rel.role, "operator"), eq(rel.active, true), inArray(rel.aircraftId, ids)));
 
   // Only the fields the counts need: loading whole rows for every photo was most of the time on a big workspace.
   const media = await db
@@ -95,7 +105,8 @@ export async function getCatalogue(db: Db, tenantId: string, filters: CatalogueF
     .from(aircraftMedia)
     .innerJoin(mediaAssociations, and(eq(mediaAssociations.aircraftMediaId, aircraftMedia.id), eq(mediaAssociations.active, true)))
     .leftJoin(mediaContentVersions, eq(mediaContentVersions.id, aircraftMedia.currentContentVersionId))
-    .where(and(eq(aircraftMedia.tenantId, tenantId), eq(aircraftMedia.lifecycleState, "active")));
+    .where(and(eq(aircraftMedia.tenantId, tenantId), eq(aircraftMedia.lifecycleState, "active"),
+      selected ? or(inArray(mediaAssociations.aircraftId, ids), inArray(mediaAssociations.aircraftTypeId, types)) : undefined));
 
   // Grouped once by aircraft (and by type for representative photos), so the work grows with the data, not with
   // aircraft × photos: 2,000 aircraft took 3 seconds the other way.
@@ -232,19 +243,75 @@ export interface AircraftName { aircraftId: string; aircraftTypeId: string; airc
  * Just the names of a workspace's aircraft (type, tail, operator): what Toy needs to find "Tag G650ER". Three small
  * queries and no photos, so it stays quick as a workspace grows; getCatalogue also counts every photo.
  */
-export async function getAircraftNames(db: Db, tenantId: string): Promise<AircraftName[]> {
-  const acs = await db.select({ id: aircraft.id, typeId: aircraftTypes.id, make: aircraftTypes.manufacturer, model: aircraftTypes.model })
+export async function getAircraftNames(db: Db, tenantId: string, ids?: string[]): Promise<AircraftName[]> {
+  if (ids && !ids.length) return [];
+  const rel = organisationAircraftRelationships;
+  const acs = await db.select({ aircraftId: aircraft.id, aircraftTypeId: aircraftTypes.id,
+    make: aircraftTypes.manufacturer, model: aircraftTypes.model, tail: aircraftRegistrations.registration,
+    operatorId: organisations.id, operator: organisations.canonicalName })
     .from(aircraft).innerJoin(aircraftTypes, eq(aircraftTypes.id, aircraft.aircraftTypeId))
-    .where(and(eq(aircraft.tenantId, tenantId), eq(aircraft.active, true)));
-  const regs = await db.select({ id: aircraftRegistrations.aircraftId, reg: aircraftRegistrations.registration }).from(aircraftRegistrations)
-    .innerJoin(aircraft, eq(aircraft.id, aircraftRegistrations.aircraftId)).where(and(eq(aircraft.tenantId, tenantId), eq(aircraftRegistrations.isCurrent, true)));
-  const ops = await db.select({ id: organisationAircraftRelationships.aircraftId, orgId: organisations.id, name: organisations.canonicalName })
-    .from(organisationAircraftRelationships).innerJoin(organisations, eq(organisations.id, organisationAircraftRelationships.organisationId))
-    .where(and(eq(organisations.tenantId, tenantId), eq(organisationAircraftRelationships.role, "operator"), eq(organisationAircraftRelationships.active, true)));
-  const regBy = new Map(regs.map((r) => [r.id, r.reg]));
-  const opBy = new Map(ops.map((o) => [o.id, o]));
-  return acs.map((a) => ({
-    aircraftId: a.id, aircraftTypeId: a.typeId, aircraft: `${a.make} ${a.model}`, tail: regBy.get(a.id) ?? null,
-    operatorId: opBy.get(a.id)?.orgId ?? null, operator: opBy.get(a.id)?.name ?? null,
-  }));
+    .leftJoin(aircraftRegistrations, and(eq(aircraftRegistrations.aircraftId, aircraft.id), eq(aircraftRegistrations.isCurrent, true)))
+    .leftJoin(rel, and(eq(rel.aircraftId, aircraft.id), eq(rel.role, "operator"), eq(rel.active, true)))
+    .leftJoin(organisations, and(eq(organisations.id, rel.organisationId), eq(organisations.tenantId, tenantId)))
+    .where(and(eq(aircraft.tenantId, tenantId), eq(aircraft.active, true), ids ? inArray(aircraft.id, ids) : undefined));
+  return [...new Map(acs.map(({ make, model, ...a }) => [a.aircraftId, { ...a, aircraft: `${make} ${model}` }])).values()]
+    .sort((a,b) => (a.operator ?? "").localeCompare(b.operator ?? "") || (a.tail ?? "").localeCompare(b.tail ?? ""));
+}
+
+// Only public directory fields. Access decisions, contact details and photos are always read live.
+// A single bounded entry per database, replaced on any library change or after a minute.
+async function readDirectory(db: Db, tenantId: string) {
+  const [operators, aliases, names] = await Promise.all([
+    db.select({ id: organisations.id, canonicalName: organisations.canonicalName, region: organisations.region, base: organisations.base })
+      .from(organisations).where(and(eq(organisations.tenantId, tenantId), eq(organisations.active, true))).orderBy(asc(organisations.canonicalName)),
+    db.select({ organisationId: organisationAliases.organisationId, alias: organisationAliases.alias })
+      .from(organisationAliases).innerJoin(organisations, eq(organisations.id, organisationAliases.organisationId))
+      .where(eq(organisations.tenantId, tenantId)).orderBy(asc(organisationAliases.createdAt)),
+    getAircraftNames(db, tenantId),
+  ]);
+  return { operators, aliases, names };
+}
+
+const directoryCache = new WeakMap<Db, { tenantId: string; stamp: string; expires: number; value: ReturnType<typeof readDirectory> }>();
+export async function directoryIndex(db: Db, tenantId: string) {
+  // xmin changes even when an edit does not touch updated_at. Aggregate inside Postgres.
+  const [revision] = await db.select({ stamp: sql<string>`concat_ws(':',
+    (select md5(string_agg(xmin::text,',' order by id)) from ${aircraft} where tenant_id=${tenantId}),
+    (select md5(string_agg(xmin::text,',' order by id)) from ${aircraftTypes} where tenant_id=${tenantId}),
+    (select md5(string_agg(xmin::text,',' order by id)) from ${organisations} where tenant_id=${tenantId}),
+    (select md5(string_agg(x.xmin::text,',' order by x.id)) from ${organisationAliases} x join ${organisations} o on o.id=x.organisation_id where o.tenant_id=${tenantId}),
+    (select md5(string_agg(x.xmin::text,',' order by x.id)) from ${aircraftRegistrations} x join ${aircraft} a on a.id=x.aircraft_id where a.tenant_id=${tenantId}),
+    (select md5(string_agg(x.xmin::text,',' order by x.id)) from ${organisationAircraftRelationships} x join ${aircraft} a on a.id=x.aircraft_id where a.tenant_id=${tenantId})
+  )` }).from(sql`(values(1)) as singleton(n)`);
+  const hit = directoryCache.get(db);
+  if (hit && hit.tenantId === tenantId && hit.stamp === revision.stamp && hit.expires > Date.now()) return hit.value;
+  const value = readDirectory(db, tenantId);
+  directoryCache.set(db, { tenantId, stamp: revision.stamp, expires: Date.now() + 60_000, value });
+  try { return await value; }
+  catch (err) {
+    if (directoryCache.get(db)?.value === value) directoryCache.delete(db);
+    throw err;
+  }
+}
+
+// Search needs names and bases. Fetch photos and private details only for results.
+export type FleetRow = AircraftName & { base: string | null };
+export async function fleetRows(db: Db, tenantId: string): Promise<FleetRow[]> {
+  const [names, bases] = await Promise.all([
+    getAircraftNames(db, tenantId),
+    db.select({ id: aircraftBases.aircraftId, location: aircraftBases.location, mode: aircraftBases.mode })
+      .from(aircraftBases).innerJoin(aircraft, eq(aircraft.id, aircraftBases.aircraftId))
+      .where(and(eq(aircraft.tenantId, tenantId), eq(aircraft.active, true), eq(aircraftBases.active, true)))
+      .orderBy(asc(aircraftBases.displayOrder)),
+  ]);
+  const byId = new Map<string, string[]>();
+  for (const b of bases) {
+    const locations = byId.get(b.id) ?? [];
+    locations.push(!locations.length && b.mode === "floating" ? "Floating" : b.location ?? "");
+    byId.set(b.id, locations);
+  }
+  return names.map(n => {
+    const locations = byId.get(n.aircraftId);
+    return { ...n, base: locations?.[0] === "Floating" ? "Floating" : locations?.join(" / ") ?? null };
+  });
 }
