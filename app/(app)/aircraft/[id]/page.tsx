@@ -91,7 +91,7 @@ export default async function AircraftDetail({ params, searchParams }: { params:
                   <div className="thumbs">{items.map((l) => (
                     <Link key={l.mediaId} href={`/review/${l.mediaId}`} title={l.label}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={`/api/media/${l.contentVersionId}`} alt={l.label} loading="lazy" />
+                      <img src={`/api/media/${l.contentVersionId}?preview=1`} alt={l.label} loading="lazy" />
                       <div className="small">{l.label}{l.associationStatus === "representative_type" ? ` ${t("(representative)")}` : ""}</div>
                     </Link>
                   ))}</div>
@@ -204,7 +204,7 @@ export default async function AircraftDetail({ params, searchParams }: { params:
                       <label key={p.mediaId} className="lib-tile">
                         <input type="checkbox" name="mediaId" value={p.mediaId} disabled={p.offered || readOnly} aria-label={t("Offer this {view}", { view: t.lang === "en" ? p.classification : viewName(p.classification) })} />
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={`/api/media/${p.contentVersionId}`} alt={p.classification} />
+                        <img src={`/api/media/${p.contentVersionId}?preview=1`} alt={p.classification} loading="lazy" />
                         <span>{viewName(p.classification)}{p.offered ? ` · ${t("offered")}` : ""}</span>
                       </label>
                     ))}

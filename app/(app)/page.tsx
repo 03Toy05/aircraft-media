@@ -84,7 +84,7 @@ export default async function Dashboard() {
                 {recent.map((m) => (
                   <Link key={m.id} href={`/review/${m.id}`}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={`/api/media/${m.currentContentVersionId}`} alt={m.primaryClassification} style={{ width: 110, height: 80 }} />
+                    <img src={`/api/media/${m.currentContentVersionId}?preview=1`} loading="lazy" alt={m.primaryClassification} style={{ width: 110, height: 80 }} />
                   </Link>
                 ))}
               </div>

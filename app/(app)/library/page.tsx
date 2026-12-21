@@ -230,14 +230,14 @@ export default async function Library({ searchParams }: { searchParams: SP }) {
                   {singles.map((p) => (
                     <a key={p.mediaId} className="lib-tile" href={`/api/media/${p.contentVersionId}`} target="_blank">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={`/api/media/${p.contentVersionId}`} alt={p.label} loading="lazy" />
+                      <img src={`/api/media/${p.contentVersionId}?preview=1`} alt={p.label} loading="lazy" />
                       <span>{p.label}</span>
                     </a>
                   ))}
                   {combined && (
                     <a className="lib-tile combined" href={`/api/media/${combined.contentVersionId}`} target="_blank">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={`/api/media/${combined.contentVersionId}`} alt={t("Combined photo")} loading="lazy" />
+                      <img src={`/api/media/${combined.contentVersionId}?preview=1`} alt={t("Combined photo")} loading="lazy" />
                       <span>COMBINED</span>
                     </a>
                   )}
