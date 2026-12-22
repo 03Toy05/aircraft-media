@@ -70,6 +70,7 @@ export const CARD_DISPLAY_LABELS: Record<string, Record<CardField, string>> = {
 };
 
 export interface ParsedCard {
+  photoView?: "cabin" | "exterior" | "floor_plan";
   operator?: string;
   /** The operator's region (a property of the operator, not of the aircraft). */
   region?: string;
@@ -210,12 +211,30 @@ export function parseYesNoValue(value: string): { status: YesNoStatus; detail: s
 const feeIn = (detail: string) => detail.match(/(?:cleaning\s*(?:fee|charge)?|清潔費|清洁费)\s*[:：]?\s*(.+)$/i)?.[1].trim() ?? null;
 
 export function parseAircraftCard(text: string, lang = "en"): ParsedCard {
+  // Keep a photo suffix separate from the last numeric field in a compact upload.
+  const view = /(?:^|\n)\s*notes?\s*:/i.test(text) ? null : text.trim().match(/(?:\d\s*(?:seats?|passengers?|pax)|(?:capacity|seats|yom|yor)\s*:?\s*\d+)[ ,]+(interior|cabin|exterior|floor[ _-]?plan)(?:\s+photos?)?$/i);
+  if (view) text = text.trim().slice(0, view.index! + view[0].toLowerCase().lastIndexOf(view[1].toLowerCase())).replace(/[ ,]+$/, "");
   text = splitInlineLabels(normalizeSpoken(text), lang);
+  if (view && !text.includes("\n")) {
+    text = text.replace(/\s+capacity (\d{1,3})$/i, "\ncapacity $1");
+  }
   const labels = allLabels();
   const lookup = new Map<string, CardField>();
   for (const f of CARD_FIELDS) for (const l of labels[f]) lookup.set(l.toLowerCase(), f);
 
   const out: ParsedCard = { unrecognised: [], problems: [], assumed: [] };
+  if (view) out.photoView = /^floor/i.test(view[1]) ? "floor_plan" : /^exterior$/i.test(view[1]) ? "exterior" : "cabin";
+  // A registration between an operator and model delimits the three fields.
+  // Require an explicit registration shape; never infer one from a model number.
+  const [lead, ...rest] = text.split(/\r?\n/);
+  const compact = lead.match(/^([^:：]+?)\s+(B-?\d{3}[A-Z0-9]|N\d{1,5}[A-Z]{0,2}|[A-Z]{1,2}-[A-Z0-9]{2,5})\s+(.+)$/);
+  if (compact && !/^(operator|aircraft|registration|notes?|tail|base|model|type)\b/i.test(lead)
+      && !rest.some(line => /^(operator|aircraft|registration|tail|model|type)\b/i.test(line))) {
+    out.operator = compact[1].trim();
+    out.tail = compact[2];
+    out.aircraft = compact[3].trim();
+    text = rest.join("\n");
+  }
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;

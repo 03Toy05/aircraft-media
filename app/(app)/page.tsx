@@ -36,6 +36,7 @@ export default async function Dashboard() {
   return (
     <div className="dash">
       <div className="dash-main">
+        <Link href="/toy">Toy · Mobile review</Link>
         <ChatClient sample={sample} firstSteps={firstSteps} />
 
         <section className="dash-requests" aria-labelledby="dash-req-title">
