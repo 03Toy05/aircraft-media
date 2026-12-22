@@ -11,6 +11,10 @@ export interface DriveFile {
   mimeType: string;
   parents?: string[];
   trashed?: boolean;
+  sha256Checksum?: string;
+  ownedByMe?: boolean;
+  shared?: boolean;
+  description?: string;
   md5Checksum?: string;
   headRevisionId?: string;
   modifiedTime?: string;
@@ -70,6 +74,26 @@ export class DriveClient {
     const res = await this.fetchImpl(url, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${await this.accessToken()}` } });
     if (!res.ok) throw new DriveError(`Google Drive request failed (${res.status})`, res.status);
     return res;
+  }
+
+  /** Only the private owner inbox uses this narrow, paginated metadata query. */
+  async toySources(cursor = "") {
+    const folder = await this.findChild(this.rootFolderId, "Sources");
+    if (!folder || folder.mimeType !== FOLDER_MIME || !folder.parents?.includes(this.rootFolderId)) throw new DriveError("No Sources folder");
+    const parent = await this.toyMetadata(folder.id);
+    if (parent.shared !== false || !parent.ownedByMe || parent.trashed || !parent.parents?.includes(this.rootFolderId)) throw new DriveError("Private Sources required");
+    const params = new URLSearchParams({
+      q: "'"+esc(folder.id)+"' in parents and trashed=false and 'me' in owners and name contains 'Toy - '",
+      fields: "nextPageToken,incompleteSearch,files("+FIELDS+",ownedByMe,shared,sha256Checksum,description)",
+      orderBy: "createdTime desc", pageSize: "10", ...(cursor ? {pageToken:cursor} : {})
+    });
+    const page = await (await this.call(API+"/files?"+params)).json() as {files:DriveFile[],nextPageToken?:string,incompleteSearch?:boolean};
+    if (page.incompleteSearch) throw new DriveError("Incomplete listing");
+    return { ...page, folderId:folder.id };
+  }
+
+  async toyMetadata(id:string):Promise<DriveFile>{
+    return (await this.call(API+"/files/"+encodeURIComponent(id)+"?fields="+FIELDS+",ownedByMe,shared,sha256Checksum,description")).json();
   }
 
   async getFile(id: string): Promise<DriveFile> {

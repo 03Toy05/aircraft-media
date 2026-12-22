@@ -57,7 +57,9 @@ export function getDb(): Promise<Db> {
         const pool = new Pool({ connectionString: process.env.DATABASE_URL });
         trackDbTransfer(pool);
         const db = drizzlePg(pool, { schema });
-        await migratePg(db, { migrationsFolder: MIGRATIONS });
+        // A temporary quota or network failure must not poison the process forever.
+        try { await migratePg(db, { migrationsFolder: MIGRATIONS }); }
+        catch (error) { await pool.end().catch(() => {}); throw error; }
         return db as unknown as Db;
       }
       const dataDir = path.resolve(process.cwd(), ".data/pglite");
@@ -66,7 +68,7 @@ export function getDb(): Promise<Db> {
       const db = drizzlePglite(client, { schema });
       await migratePglite(db, { migrationsFolder: MIGRATIONS });
       return db as unknown as Db;
-    })();
+    })().catch(error => { g.__aircraftDb = undefined; throw error; });
   }
   return g.__aircraftDb;
 }

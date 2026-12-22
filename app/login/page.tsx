@@ -19,7 +19,7 @@ async function passwordSignInAction(fd: FormData) {
   "use server";
   const email = String(fd.get("email") ?? "").trim();
   try {
-    await signIn("password", { email, password: String(fd.get("password") ?? ""), redirectTo: "/" });
+    await signIn("password", { email, password: String(fd.get("password") ?? ""), redirectTo: fd.get("returnTo")==="toy" ? "/toy" : "/" });
   } catch (e) {
     if (e instanceof AuthError) {
       const why = e instanceof CredentialsSignin && e.code === "locked" ? "locked" : "wrong";
@@ -29,9 +29,9 @@ async function passwordSignInAction(fd: FormData) {
   }
 }
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; email?: string; ok?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; email?: string; ok?: string; returnTo?: string }> }) {
   if (devBypassEnabled()) redirect("/");
-  const { error, email, ok } = await searchParams;
+  const { error, email, ok, returnTo } = await searchParams;
   const t = await serverT();
   return (
     <SignInShell
@@ -46,7 +46,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         className="signin-form"
         action={async () => {
           "use server";
-          await signIn("google", { redirectTo: "/" });
+          await signIn("google", { redirectTo: returnTo==="toy" ? "/toy" : "/" });
         }}
       >
         <button type="submit" className="signin-btn is-ink">
@@ -57,6 +57,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       <p className="signin-or">{t("or")}</p>
       <form action={passwordSignInAction} className="signin-form login-email">
         <label htmlFor="email">{t("Email")}</label>
+        <input type="hidden" name="returnTo" value={returnTo==="toy"?"toy":""}/>
         <input id="email" name="email" type="email" required autoComplete="email" placeholder="name@company.com" defaultValue={email ?? ""} />
         <label htmlFor="password">{t("Password")}</label>
         <input id="password" name="password" type="password" required autoComplete="current-password" />
